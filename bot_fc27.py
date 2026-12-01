@@ -4,6 +4,7 @@ import re
 import json
 import math
 import random
+import shutil
 import time
 import unicodedata
 import requests
@@ -113,16 +114,18 @@ def ahora_arg():
 # ==========================================
 def obtener_cliente_gsheets():
     """Autentica gspread usando credenciales_google.json o la variable de entorno GCP_CREDENTIALS (GitHub Actions)."""
-    if os.path.exists(ARCHIVO_CRED):
-        print(f"🔑 Autenticando Google Sheets mediante archivo local '{ARCHIVO_CRED}'...")
-        return gspread.service_account(filename=ARCHIVO_CRED)
+    try:
+        if os.path.exists(ARCHIVO_CRED):
+            print(f"🔑 Autenticando Google Sheets mediante archivo local '{ARCHIVO_CRED}'...")
+            return gspread.service_account(filename=ARCHIVO_CRED)
 
-    raw_env = (os.environ.get("GCP_CREDENTIALS") or os.environ.get("GOOGLE_CREDENTIALS_JSON") or "").strip()
-    if raw_env:
-        print("🔑 Autenticando Google Sheets mediante variable de entorno GCP_CREDENTIALS...")
-        cred_dict = json.loads(raw_env)
-        return gspread.service_account_from_dict(cred_dict)
-
+        raw_env = (os.environ.get("GCP_CREDENTIALS") or os.environ.get("GOOGLE_CREDENTIALS_JSON") or "").strip()
+        if raw_env:
+            print("🔑 Autenticando Google Sheets mediante variable de entorno GCP_CREDENTIALS...")
+            cred_dict = json.loads(raw_env)
+            return gspread.service_account_from_dict(cred_dict)
+    except Exception as e_auth:
+        print(f"⚠️ [Google Sheets] Error autenticando credenciales: {e_auth}")
     return None
 
 def subir_dataframe_gsheets(sh, nombre_hoja, df_subir, max_filas=25000, fecha_corte=""):
@@ -156,46 +159,49 @@ def sincronizar_todo_a_google_sheets(
         )
         return
 
-    print(f"\n☁️ Subiendo base de datos actualizada a Google Sheets ('{NOMBRE_SHEET}') | Timestamp: {fecha_actual}...")
-    sh = gc.open(NOMBRE_SHEET)
-    total_filas = 0
-    hojas_ok = 0
+    try:
+        print(f"\n☁️ Subiendo base de datos actualizada a Google Sheets ('{NOMBRE_SHEET}') | Timestamp: {fecha_actual}...")
+        sh = gc.open(NOMBRE_SHEET)
+        total_filas = 0
+        hojas_ok = 0
 
-    total_filas += subir_dataframe_gsheets(sh, "Historial_Tendencias", df_final, max_filas=25000, fecha_corte=fecha_actual)
-    hojas_ok += 1
-
-    df_ia_nube = pd.DataFrame({"Fecha": [fecha_actual], "Reporte": [texto_limpio], "Oraculo": [oraculo_txt]})
-    total_filas += subir_dataframe_gsheets(sh, "Recomendacion_IA", df_ia_nube, max_filas=100, fecha_corte=fecha_actual)
-    hojas_ok += 1
-
-    total_filas += subir_dataframe_gsheets(sh, "Mi_Cartera", df_cartera, max_filas=1000, fecha_corte=fecha_actual)
-    hojas_ok += 1
-
-    total_filas += subir_dataframe_gsheets(sh, "Mis_Alertas", df_alertas, max_filas=500, fecha_corte=fecha_actual)
-    hojas_ok += 1
-
-    if not df_pnl_excel.empty:
-        total_filas += subir_dataframe_gsheets(sh, "Dashboard_Financiero", df_pnl_excel, max_filas=200, fecha_corte=fecha_actual)
-        hojas_ok += 1
-    if not df_fodder.empty:
-        total_filas += subir_dataframe_gsheets(sh, "Radar_Fodder", df_fodder, max_filas=200, fecha_corte=fecha_actual)
-        hojas_ok += 1
-    if not df_evos.empty:
-        total_filas += subir_dataframe_gsheets(sh, "Radar_Evos", df_evos, max_filas=500, fecha_corte=fecha_actual)
+        total_filas += subir_dataframe_gsheets(sh, "Historial_Tendencias", df_final, max_filas=25000, fecha_corte=fecha_actual)
         hojas_ok += 1
 
-    df_totw_sync = df_totw if (df_totw is not None and not df_totw.empty) else pd.DataFrame(columns=COLUMNAS_RADAR_TOTW)
-    total_filas += subir_dataframe_gsheets(sh, "Radar_TOTW", df_totw_sync, max_filas=500, fecha_corte=fecha_actual)
-    hojas_ok += 1
-
-    if not df_domino.empty:
-        total_filas += subir_dataframe_gsheets(sh, "Radar_Links_Domino", df_domino, max_filas=500, fecha_corte=fecha_actual)
+        df_ia_nube = pd.DataFrame({"Fecha": [fecha_actual], "Reporte": [texto_limpio], "Oraculo": [oraculo_txt]})
+        total_filas += subir_dataframe_gsheets(sh, "Recomendacion_IA", df_ia_nube, max_filas=100, fecha_corte=fecha_actual)
         hojas_ok += 1
 
-    print(
-        f"✅ ¡Google Sheets ('{NOMBRE_SHEET}') actualizado con éxito! "
-        f"{total_filas:,} filas totales subidas en {hojas_ok} hojas | Último corte: {fecha_actual}"
-    )
+        total_filas += subir_dataframe_gsheets(sh, "Mi_Cartera", df_cartera, max_filas=1000, fecha_corte=fecha_actual)
+        hojas_ok += 1
+
+        total_filas += subir_dataframe_gsheets(sh, "Mis_Alertas", df_alertas, max_filas=500, fecha_corte=fecha_actual)
+        hojas_ok += 1
+
+        if not df_pnl_excel.empty:
+            total_filas += subir_dataframe_gsheets(sh, "Dashboard_Financiero", df_pnl_excel, max_filas=200, fecha_corte=fecha_actual)
+            hojas_ok += 1
+        if not df_fodder.empty:
+            total_filas += subir_dataframe_gsheets(sh, "Radar_Fodder", df_fodder, max_filas=200, fecha_corte=fecha_actual)
+            hojas_ok += 1
+        if not df_evos.empty:
+            total_filas += subir_dataframe_gsheets(sh, "Radar_Evos", df_evos, max_filas=500, fecha_corte=fecha_actual)
+            hojas_ok += 1
+
+        df_totw_sync = df_totw if (df_totw is not None and not df_totw.empty) else pd.DataFrame(columns=COLUMNAS_RADAR_TOTW)
+        total_filas += subir_dataframe_gsheets(sh, "Radar_TOTW", df_totw_sync, max_filas=500, fecha_corte=fecha_actual)
+        hojas_ok += 1
+
+        if not df_domino.empty:
+            total_filas += subir_dataframe_gsheets(sh, "Radar_Links_Domino", df_domino, max_filas=500, fecha_corte=fecha_actual)
+            hojas_ok += 1
+
+        print(
+            f"✅ ¡Google Sheets ('{NOMBRE_SHEET}') actualizado con éxito! "
+            f"{total_filas:,} filas totales subidas en {hojas_ok} hojas | Último corte: {fecha_actual}"
+        )
+    except Exception as e_sync:
+        print(f"⚠️ [Google Sheets] Error sincronizando hojas (Excel local sí quedó guardado): {e_sync}")
 
 # ==========================================
 # TECLADO INTERACTIVO DE TELEGRAM (BOTONES)
@@ -563,14 +569,18 @@ def extraer_precio_carta_unica_gg(texto_card, presupuesto_max, texto_precio="", 
         return 0
 
     # Fallback estricto línea por línea SOLO cuando el DOM no expuso selector de precio:
-    # rechaza líneas de stats/OVR/descarte y exige formato explícito de precio (K/M, comas o línea pura de precio EA)
+    # rechaza líneas de stats/OVR/descarte y exige formato explícito de precio (K/M, comas o línea pura de precio EA).
+    # No abortar por líneas sueltas como '-' o '0' (tendencia vacía, 0 PlayStyles+, etc.).
     lineas_candidatas = []
     for ln in str(texto_card).splitlines():
         l_s = ln.strip()
         if not l_s:
             continue
-        if _es_texto_extinta(l_s):
+        l_low = sin_tildes(l_s).lower().strip()
+        if re.search(r'\b(?:extinct|extinta|untradeable|no\s+price|not\s+on\s+market|sbc\s+only)\b', l_low):
             return 0
+        if _es_texto_extinta(l_s):
+            continue
         # Ignorar líneas de estadísticas de 2 dígitos (OVR/PAC/SHO/PAS/DRI/DEF/PHY) o de descarte/rango
         if re.fullmatch(r'\d{1,2}', l_s):
             continue
@@ -1706,15 +1716,27 @@ def crear_navegador_optimizado(ocultar=False):
     options.set_argument('--disable-extensions')
     options.set_argument('--disable-blink-features=AutomationControlled')
     options.set_argument('--lang=en-US,en')
-    options.set_argument('--blink-settings=imagesEnabled=false')
-    options.no_imgs(True)
+    options.no_imgs(False)
     try:
-        options.set_load_mode('eager')
+        options.auto_port()
     except Exception:
         pass
 
     en_nube = os.environ.get("GITHUB_ACTIONS") == "true" or sys.platform != "win32"
     if en_nube:
+        for cand_bin in (
+            os.environ.get("CHROME_PATH"),
+            shutil.which("google-chrome"),
+            shutil.which("google-chrome-stable"),
+            shutil.which("chromium"),
+            shutil.which("chromium-browser"),
+        ):
+            if cand_bin and os.path.exists(cand_bin):
+                try:
+                    options.set_browser_path(cand_bin)
+                    break
+                except Exception:
+                    pass
         options.set_argument('--headless=new')
         options.set_argument('--no-sandbox')
         options.set_argument('--disable-dev-shm-usage')
@@ -1724,23 +1746,13 @@ def crear_navegador_optimizado(ocultar=False):
         options.set_argument('--window-position=-32000,-32000')
 
     page = ChromiumPage(addr_or_opts=options)
-    page.set.timeouts(page_load=15)
+    page.set.timeouts(page_load=20)
     try:
         page.run_cdp('Page.addScriptToEvaluateOnNewDocument', source="""
             Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
             Object.defineProperty(navigator, 'languages', {get: () => ['en-US', 'en']});
             window.chrome = window.chrome || { runtime: {} };
         """)
-    except Exception:
-        pass
-    try:
-        page.run_cdp('Network.enable')
-        page.run_cdp('Network.setBlockedURLs', urls=[
-            "*.png", "*.jpg", "*.jpeg", "*.webp", "*.gif", "*.ico",
-            "*.woff", "*.woff2", "*.ttf", "*.otf", "*.mp4", "*.webm",
-            "*doubleclick.net*", "*googlesyndication.com*", "*googletagmanager.com*",
-            "*google-analytics.com*", "*facebook.net*", "*adservice*", "*amazon-adsystem*"
-        ])
     except Exception:
         pass
     return page
@@ -2019,8 +2031,8 @@ def escanear_futgg(page, presupuesto_max, max_paginas=PAGINAS_FUTGG, plataforma=
         if (!el) return true;
         if (STOP_TAGS.has((el.tagName || '').toUpperCase())) return true;
         let cls = (typeof el.className === 'string' ? el.className : '').toLowerCase();
-        if (cls.includes('grid') || cls.includes('player-list') || cls.includes('players-list') || cls.includes('container')) {
-            if (el.children && el.children.length > 4) return true;
+        if (cls.includes('player-list') || cls.includes('players-list')) {
+            return true;
         }
         return false;
     }
@@ -2135,6 +2147,18 @@ def escanear_futgg(page, presupuesto_max, max_paginas=PAGINAS_FUTGG, plataforma=
                 res.activo = txt;
             }
         }
+        if (!res.activo) {
+            let coinImgs = box.querySelectorAll('img[alt*="coin" i], img[src*="coin" i], svg[aria-label*="coin" i]');
+            for (let ci of coinImgs) {
+                let pEl = ci.parentElement;
+                if (!pEl) continue;
+                let txtC = textoSoloNodosPrecio(pEl);
+                if (txtC && !EXCLU_TXT.test(txtC)) {
+                    res.activo = txtC;
+                    break;
+                }
+            }
+        }
         return res;
     }
 
@@ -2146,7 +2170,7 @@ def escanear_futgg(page, presupuesto_max, max_paginas=PAGINAS_FUTGG, plataforma=
         if (!href.match(/\\/players\\/\\d+-/)) continue;
         let box = a;
         let hops = 0;
-        while (box.parentElement && hops < 6 && !esContenedorGrilla(box.parentElement) && contarLinksJugador(box.parentElement) === 1) {
+        while (box.parentElement && hops < 8 && !esContenedorGrilla(box.parentElement) && contarLinksJugador(box.parentElement) === 1) {
             box = box.parentElement;
             hops++;
         }
@@ -2295,21 +2319,30 @@ def escanear_futgg(page, presupuesto_max, max_paginas=PAGINAS_FUTGG, plataforma=
             continue
 
     paginas_vacias_seguidas = 0
+    usar_url_sin_filtro = False
     for pag in range(1, max_paginas + 1):
         if len(jugadores_gg) >= MAX_JUGADORES:
             break
-        url_gg = f"https://www.fut.gg/players/?page={pag}&price__gte=200&price__lte={presupuesto_max}"
+        url_gg = (
+            f"https://www.fut.gg/players/?page={pag}"
+            if usar_url_sin_filtro
+            else f"https://www.fut.gg/players/?page={pag}&price__gte=200&price__lte={presupuesto_max}"
+        )
         print(f"🌐 FUT.GG {etq_plat} Página {pag}/{max_paginas}... (Capturados GG: {len(jugadores_gg):,}/{MAX_JUGADORES:,})")
         datos_gg = None
         diag_pag = {}
         min_req = 10 if pag <= 5 else 1
-        for intento in range(2):
+        urls_intento = [url_gg, f"https://www.fut.gg/players/?page={pag}"] if (pag == 1 and not usar_url_sin_filtro) else [url_gg, url_gg]
+        for intento, url_actual in enumerate(urls_intento):
             try:
-                page.get(url_gg)
+                page.get(url_actual)
                 diag_pag = esperar_cartas_futgg(page, min_cartas=min_req, timeout_seg=12.0, estabilizar=True)
                 if diag_pag.get("ok"):
                     datos_gg = page.run_js(script_gg)
                     if datos_gg:
+                        if pag == 1 and intento == 1 and url_actual != url_gg:
+                            usar_url_sin_filtro = True
+                            print("ℹ️ [FUT.GG] Activado modo paginación limpia (?page=N) tras fallback en Página 1.")
                         break
             except Exception as e_pag:
                 if pag == 1:
