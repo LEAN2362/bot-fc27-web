@@ -1791,14 +1791,20 @@ def detectar_tipo_carta_gg(texto_card, clases_card="", texto_alts="", texto_badg
 def extraer_media_futgg(texto_inner, texto_alts, valor_gg=0, min_media=65):
     """
     Detecta la valoración general (OVR) en FUT.GG leyendo PRIMERO la primera línea numérica
-    independiente de 2 dígitos (min_media..99) dentro de box.innerText antes de revisar img[alt],
-    evitando confundir estadísticas individuales (PAC/SHO/PAS/DRI/DEF/PHY) con la media.
+    independiente de 2 dígitos (o 'OVR POS', ej. '91 ST') dentro de box.innerText antes de revisar
+    img[alt], evitando confundir estadísticas individuales (PAC/SHO/PAS/DRI/DEF/PHY) con la media.
     """
-    # 1. Primera línea numérica independiente de 2 dígitos en box.innerText
+    pos_rx = r'(?:GK|CB|LB|RB|LWB|RWB|CDM|CM|CAM|LM|RM|LW|RW|CF|ST)'
+    # 1. Primera línea numérica independiente de 2 dígitos o "OVR POS" en box.innerText
     for linea in str(texto_inner or "").splitlines():
         l_clean = linea.strip()
         if re.fullmatch(r'[6-9]\d', l_clean):
             val_m = int(l_clean)
+            if min_media <= val_m <= 99 and val_m != valor_gg:
+                return str(val_m)
+        m_pos = re.match(rf'^([6-9]\d)\s+{pos_rx}\b', l_clean, flags=re.IGNORECASE)
+        if m_pos:
+            val_m = int(m_pos.group(1))
             if min_media <= val_m <= 99 and val_m != valor_gg:
                 return str(val_m)
 
@@ -1832,8 +1838,9 @@ def esperar_cartas_futgg(page, min_cartas=10, timeout_seg=12.0, estabilizar=True
         let ls = document.querySelectorAll('a[href*="/players/"]');
         let reales = new Set();
         for (let a of ls) {
-            let h = (a.getAttribute('href') || '').split('?')[0];
-            if (/\\/players\\/\\d+-[a-zA-Z0-9-]+/.test(h)) reales.add(h);
+            let h = (a.getAttribute('href') || '').split('?')[0].split('#')[0].replace(/\\/+$/, '');
+            let m = h.match(/(\\/players\\/\\d+-[a-zA-Z0-9-]+(?:\\/\\d+-\\d+)?)/);
+            if (m) reales.add(m[1]);
         }
         let nextEl = document.getElementById('__NEXT_DATA__');
         let tieneNext = Boolean(nextEl && nextEl.textContent && nextEl.textContent.length > 500 && /players|eaId|cardId/i.test(nextEl.textContent));
@@ -1878,8 +1885,9 @@ def fijar_plataforma_futgg(page, plataforma=PLATAFORMA_FUTGG):
     """
     Garantiza selección explícita de plataforma ('pc' o 'console') en FUT.GG mediante:
     1) Hook CDP en cada documento nuevo (cookies + localStorage de mercado/plataforma).
-    2) Espera real de renderizado de cartas individuales (esperar_cartas_futgg) antes de clickear PC.
-    3) Clic directo o apertura de desplegable Console -> PC en la UI de FUT.GG y espera de re-hidratación.
+    2) Espera real de renderizado de cartas individuales (esperar_cartas_futgg) antes de interactuar.
+    3) Selección en UI soportando <select>, inputs/radios, botones directos (texto/aria/title/img/svg)
+       y menús desplegables de header/filtros (Console/PS/PlayStation/Xbox -> PC).
     """
     plat = "console" if str(plataforma or "").strip().lower() == "console" else "pc"
     plat_cookie = "ps" if plat == "console" else "pc"
@@ -1887,18 +1895,21 @@ def fijar_plataforma_futgg(page, plataforma=PLATAFORMA_FUTGG):
     try {{
         localStorage.setItem('platform', '{plat}');
         localStorage.setItem('futgg_platform', '{plat}');
+        localStorage.setItem('gg_platform', '{plat}');
         localStorage.setItem('selectedPlatform', '{plat}');
         localStorage.setItem('market', '{plat}');
         localStorage.setItem('futgg_market', '{plat}');
         localStorage.setItem('futgg-market', '{plat}');
         localStorage.setItem('price_platform', '{plat}');
         localStorage.setItem('pricePlatform', '{plat}');
+        localStorage.setItem('prices_platform', '{plat}');
         document.cookie = "platform={plat}; path=/; domain=.fut.gg; max-age=31536000; SameSite=Lax";
         document.cookie = "platform={plat}; path=/; max-age=31536000; SameSite=Lax";
         document.cookie = "market={plat}; path=/; domain=.fut.gg; max-age=31536000; SameSite=Lax";
         document.cookie = "market={plat}; path=/; max-age=31536000; SameSite=Lax";
         document.cookie = "futgg_platform={plat_cookie}; path=/; domain=.fut.gg; max-age=31536000; SameSite=Lax";
         document.cookie = "futgg_market={plat}; path=/; domain=.fut.gg; max-age=31536000; SameSite=Lax";
+        document.cookie = "prices_platform={plat}; path=/; domain=.fut.gg; max-age=31536000; SameSite=Lax";
     }} catch(e) {{}}
     """
     try:
@@ -1915,7 +1926,7 @@ def fijar_plataforma_futgg(page, plataforma=PLATAFORMA_FUTGG):
         )
         page.run_js(js_init)
 
-        # Paso 1: intentar clic directo sobre botón/tab/radio "PC" o "Console"
+        # Paso 1: intentar seleccionar PC/Console vía <select>, input/radio, botón directo o menú desplegable
         res_ui = page.run_js(f"""
         try {{
             let target = '{plat}';
@@ -1924,24 +1935,74 @@ def fijar_plataforma_futgg(page, plataforma=PLATAFORMA_FUTGG):
                 let st = getComputedStyle(el);
                 return st.display !== 'none' && st.visibility !== 'hidden' && el.offsetWidth > 0 && el.offsetHeight > 0;
             }}
+            function metaEl(el) {{
+                let txt = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+                let aria = (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '') + ' ' + (el.getAttribute('data-testid') || '') + ' ' + (el.getAttribute('data-platform') || '') + ' ' + (el.getAttribute('data-market') || '') + ' ' + (el.getAttribute('name') || '') + ' ' + (el.getAttribute('id') || '');
+                let mediaTxt = '';
+                try {{
+                    for (let m of el.querySelectorAll('img, svg, svg title')) {{
+                        mediaTxt += ' ' + (m.getAttribute ? ((m.getAttribute('alt') || '') + ' ' + (m.getAttribute('aria-label') || '') + ' ' + (m.getAttribute('title') || '') + ' ' + (m.getAttribute('src') || '') + ' ' + (typeof m.className === 'string' ? m.className : '')) : '') + ' ' + (m.textContent || '');
+                    }}
+                }} catch(e) {{}}
+                return {{
+                    txt: txt,
+                    tLow: txt.toLowerCase(),
+                    full: (txt + ' ' + aria + ' ' + mediaTxt).replace(/\\s+/g, ' ').trim().toLowerCase()
+                }};
+            }}
+
+            // 1a. Buscar <select> nativo de plataforma/mercado
+            for (let sel of Array.from(document.querySelectorAll('select'))) {{
+                if (!esVisible(sel)) continue;
+                let opts = Array.from(sel.options || []);
+                let tienePc = opts.some(o => /(^|\\b)(pc|origin)(\\b|$)/i.test((o.value || '') + ' ' + (o.text || '')));
+                let tieneCon = opts.some(o => /(console|ps|playstation|xbox)/i.test((o.value || '') + ' ' + (o.text || '')));
+                if (tienePc && tieneCon) {{
+                    let optObj = opts.find(o => target === 'pc'
+                        ? /(^|\\b)(pc|origin)(\\b|$)/i.test((o.value || '') + ' ' + (o.text || ''))
+                        : /(console|ps|playstation|xbox)/i.test((o.value || '') + ' ' + (o.text || ''))
+                    );
+                    if (optObj) {{
+                        sel.value = optObj.value;
+                        sel.dispatchEvent(new Event('input', {{bubbles: true}}));
+                        sel.dispatchEvent(new Event('change', {{bubbles: true}}));
+                        return {{ok: true, modo: 'select_nativo', texto: optObj.text || optObj.value}};
+                    }}
+                }}
+            }}
+
+            // 1b. Buscar botón / tab / radio / label directo para PC o Console
             function buscarYClickear(objetivo) {{
-                let sels = 'button, [role="button"], [role="menuitem"], [role="option"], [role="radio"], [role="tab"], label, a';
+                let sels = 'button, [role="button"], [role="menuitem"], [role="option"], [role="radio"], [role="tab"], label, input[type="radio"], a';
                 let btns = Array.from(document.querySelectorAll(sels));
                 for (let b of btns) {{
                     if (!esVisible(b)) continue;
-                    let rawTxt = (b.innerText || b.textContent || '').trim();
-                    let aria = (b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '');
-                    let tLow = rawTxt.toLowerCase();
-                    let aLow = aria.toLowerCase();
-                    if (objetivo === 'pc' && (tLow === 'pc' || aLow.includes('switch to pc') || aLow.includes('select pc') || aLow === 'pc')) {{
-                        let active = (b.getAttribute('aria-pressed') === 'true') || (b.getAttribute('aria-selected') === 'true') || (b.getAttribute('data-state') === 'active') || (b.getAttribute('data-state') === 'on');
-                        if (!active) b.click();
-                        return {{ok: true, modo: active ? 'ya_activo' : 'click_directo', texto: rawTxt || aria}};
+                    let m = metaEl(b);
+                    if (objetivo === 'pc') {{
+                        let esPc = (
+                            m.tLow === 'pc' || m.tLow === 'pc market' || m.tLow === 'pc prices' || m.tLow === 'origin'
+                            || /(?:switch to pc|select pc|platform.*pc|market.*pc|price.*pc)/i.test(m.full)
+                            || (b.getAttribute('data-platform') || '').toLowerCase() === 'pc'
+                            || (b.getAttribute('data-market') || '').toLowerCase() === 'pc'
+                            || (b.tagName === 'INPUT' && (b.value || '').toLowerCase() === 'pc')
+                        );
+                        if (esPc) {{
+                            let active = (b.getAttribute('aria-pressed') === 'true') || (b.getAttribute('aria-selected') === 'true') || (b.getAttribute('data-state') === 'active') || (b.getAttribute('data-state') === 'on') || Boolean(b.checked);
+                            if (!active) b.click();
+                            return {{ok: true, modo: active ? 'ya_activo' : 'click_directo', texto: m.txt || m.full.slice(0, 60)}};
+                        }}
                     }}
-                    if (objetivo === 'console' && (tLow === 'console' || tLow === 'ps' || aLow.includes('switch to console') || aLow === 'console')) {{
-                        let active = (b.getAttribute('aria-pressed') === 'true') || (b.getAttribute('aria-selected') === 'true') || (b.getAttribute('data-state') === 'active');
-                        if (!active) b.click();
-                        return {{ok: true, modo: active ? 'ya_activo' : 'click_directo', texto: rawTxt || aria}};
+                    if (objetivo === 'console') {{
+                        let esCon = (
+                            m.tLow === 'console' || m.tLow === 'ps' || m.tLow === 'playstation'
+                            || /(?:switch to console|select console|platform.*console|market.*console)/i.test(m.full)
+                            || ['console', 'ps', 'ps5'].includes((b.getAttribute('data-platform') || '').toLowerCase())
+                        );
+                        if (esCon) {{
+                            let active = (b.getAttribute('aria-pressed') === 'true') || (b.getAttribute('aria-selected') === 'true') || (b.getAttribute('data-state') === 'active') || Boolean(b.checked);
+                            if (!active) b.click();
+                            return {{ok: true, modo: active ? 'ya_activo' : 'click_directo', texto: m.txt || m.full.slice(0, 60)}};
+                        }}
                     }}
                 }}
                 return {{ok: false}};
@@ -1949,33 +2010,45 @@ def fijar_plataforma_futgg(page, plataforma=PLATAFORMA_FUTGG):
             let r1 = buscarYClickear(target);
             if (r1.ok) return r1;
 
-            // Si es un menú desplegable que muestra "Console" por defecto, abrirlo primero
+            // 1c. Si el selector está dentro de un menú desplegable (ej. ícono de Consola/PS/Xbox/Platform/Market/Settings)
             if (target === 'pc') {{
-                let triggers = Array.from(document.querySelectorAll('button, [role="button"], [aria-haspopup]'));
+                let triggers = Array.from(document.querySelectorAll('header button, nav button, [role="button"], [aria-haspopup], button'));
+                let vistos = new Set();
                 for (let tr of triggers) {{
-                    if (!esVisible(tr)) continue;
-                    let txt = ((tr.innerText || tr.textContent || '') + ' ' + (tr.getAttribute('aria-label') || '')).toLowerCase().trim();
-                    if (txt === 'console' || txt.includes('console') || txt.includes('platform') || txt.includes('market')) {{
+                    if (vistos.has(tr) || !esVisible(tr)) continue;
+                    vistos.add(tr);
+                    let m = metaEl(tr);
+                    if (/(console|playstation|\\bps4\\b|\\bps5\\b|\\bxbox\\b|platform|market|gamepad|controller|price.?platform)/i.test(m.full)) {{
                         tr.click();
-                        return {{ok: false, abrio_menu: true, trigger: txt}};
+                        return {{ok: false, abrio_menu: true, trigger: (m.txt || m.full).slice(0, 60)}};
                     }}
                 }}
             }}
-            return {{ok: false, abrio_menu: false}};
+
+            // Diagnóstico compacto de controles en header/nav si no encontró botón
+            let muestras = [];
+            for (let b of Array.from(document.querySelectorAll('header button, nav button, header [role="button"], select')).slice(0, 12)) {{
+                if (!esVisible(b)) continue;
+                let m = metaEl(b);
+                muestras.push((m.txt || m.full).slice(0, 40));
+            }}
+            return {{ok: false, abrio_menu: false, header_btns: muestras}};
         }} catch(e) {{ return {{ok: false, err: String(e)}}; }}
         """) or {}
 
         if isinstance(res_ui, dict) and res_ui.get("abrio_menu"):
-            page.wait(0.6)
+            page.wait(0.7)
             res_ui = page.run_js(f"""
             try {{
                 let target = '{plat}';
-                let opts = Array.from(document.querySelectorAll('button, [role="menuitem"], [role="option"], [role="radio"], li, a, div'));
+                let opts = Array.from(document.querySelectorAll('button, [role="menuitem"], [role="menuitemradio"], [role="option"], [role="radio"], li, a, label, div'));
                 for (let o of opts) {{
-                    let txt = (o.innerText || o.textContent || '').trim().toLowerCase();
-                    if (target === 'pc' && txt === 'pc' && o.offsetWidth > 0) {{
+                    if (o.offsetWidth <= 0 || o.offsetHeight <= 0) continue;
+                    let txt = (o.innerText || o.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+                    let aria = ((o.getAttribute('aria-label') || '') + ' ' + (o.getAttribute('title') || '') + ' ' + (o.getAttribute('data-platform') || '')).toLowerCase();
+                    if (target === 'pc' && (txt === 'pc' || txt === 'pc market' || txt === 'origin' || aria === 'pc' || aria.includes('pc'))) {{
                         o.click();
-                        return {{ok: true, modo: 'click_menu_desplegable', texto: txt}};
+                        return {{ok: true, modo: 'click_menu_desplegable', texto: txt || aria}};
                     }}
                 }}
                 return {{ok: false, modo: 'menu_sin_pc'}};
@@ -2017,13 +2090,22 @@ def escanear_futgg(page, presupuesto_max, max_paginas=PAGINAS_FUTGG, plataforma=
     const EXCLU_META = /(discard|quicksell|quick.?sell|range|min.?price|max.?price|stat|rating|ovr|attribute|igs|bgs|pac|sho|pas|dri|def|phy)/i;
     const EXCLU_TXT = /(discard|quicksell|quick.?sell|range|pr:|igs|bgs|pac|sho|pas|dri|def|phy|ovr)/i;
 
+    function claveHrefJugador(h) {
+        let clean = (h || '').split('?')[0].split('#')[0].replace(/\\/+$/, '');
+        let m = clean.match(/(\\/players\\/\\d+-[a-zA-Z0-9-]+(?:\\/\\d+-\\d+)?)/);
+        return m ? m[1] : '';
+    }
     function contarLinksJugador(el) {
         if (!el) return 99;
-        let ls = el.querySelectorAll('a[href*="/players/"]');
         let s = new Set();
+        if (el.tagName && el.tagName.toUpperCase() === 'A') {
+            let kSelf = claveHrefJugador(el.getAttribute('href') || '');
+            if (kSelf) s.add(kSelf);
+        }
+        let ls = el.querySelectorAll('a[href*="/players/"]');
         for (let l of ls) {
-            let h = (l.getAttribute('href') || '').split('?')[0];
-            if (h.match(/\\/players\\/\\d+-/)) s.add(h);
+            let k = claveHrefJugador(l.getAttribute('href') || '');
+            if (k) s.add(k);
         }
         return s.size;
     }
@@ -2161,13 +2243,42 @@ def escanear_futgg(page, presupuesto_max, max_paginas=PAGINAS_FUTGG, plataforma=
         }
         return res;
     }
+    const POS_SET = new Set(['GK', 'CB', 'LB', 'RB', 'LWB', 'RWB', 'CDM', 'CM', 'CAM', 'LM', 'RM', 'LW', 'RW', 'CF', 'ST']);
+    function extraerNombreYPosicion(box, hrefKey) {
+        let nombre = '';
+        let pos = '';
+        let linksBox = [];
+        if (box.tagName && box.tagName.toUpperCase() === 'A') linksBox.push(box);
+        for (let la of box.querySelectorAll('a[href*="/players/"]')) linksBox.push(la);
+        for (let la of linksBox) {
+            if (claveHrefJugador(la.getAttribute('href') || '') !== hrefKey) continue;
+            let lineas = (la.innerText || la.textContent || '').split(/\\r?\\n/).map(x => x.trim()).filter(Boolean);
+            for (let ln of lineas) {
+                let up = ln.toUpperCase();
+                if (!pos && POS_SET.has(up)) { pos = up; continue; }
+                if (!nombre && ln.length >= 2 && ln.length <= 45 && /[a-zA-ZÀ-ÿ]/.test(ln) && !POS_SET.has(up) && !/^\\d+[.,]?\\d*[kKmM]?$/.test(ln)) {
+                    nombre = ln;
+                }
+            }
+        }
+        if (!pos) {
+            let todasLineas = (box.innerText || box.textContent || '').split(/\\r?\\n/).map(x => x.trim()).filter(Boolean);
+            for (let ln of todasLineas) {
+                let mPos = ln.match(/^\\s*(?:[6-9]\\d\\s+)?(GK|CB|LB|RB|LWB|RWB|CDM|CM|CAM|LM|RM|LW|RW|CF|ST)\\s*$/i);
+                if (mPos) { pos = mPos[1].toUpperCase(); break; }
+            }
+        }
+        return { nombre: nombre, pos: pos };
+    }
 
     let mapaHidratado = extraerPreciosHidratados();
     let items = [];
+    let vistosHref = new Set();
     let enlaces = document.querySelectorAll('a[href*="/players/"]');
     for (let a of enlaces) {
-        let href = a.getAttribute('href') || '';
-        if (!href.match(/\\/players\\/\\d+-/)) continue;
+        let hrefRaw = a.getAttribute('href') || '';
+        let hrefKey = claveHrefJugador(hrefRaw);
+        if (!hrefKey || vistosHref.has(hrefKey)) continue;
         let box = a;
         let hops = 0;
         while (box.parentElement && hops < 8 && !esContenedorGrilla(box.parentElement) && contarLinksJugador(box.parentElement) === 1) {
@@ -2175,6 +2286,7 @@ def escanear_futgg(page, presupuesto_max, max_paginas=PAGINAS_FUTGG, plataforma=
             hops++;
         }
         if (contarLinksJugador(box) !== 1) continue;
+        vistosHref.add(hrefKey);
 
         let alts = [];
         for (let img of box.querySelectorAll('img')) {
@@ -2211,15 +2323,18 @@ def escanear_futgg(page, presupuesto_max, max_paginas=PAGINAS_FUTGG, plataforma=
         if (tp_low && (tp_low === '0' || tp_low === '-' || tp_low === '—' || tp_low === '–' || tp_low === '--' || tp_low.includes('extinct') || tp_low === 'n/a' || tp_low === 'sbc' || tp_low === 'obj' || tp_low.includes('untradeable'))) {
             es_extinta = true;
         }
-        let mCid = href.match(/\\/27-(\\d+)(?:\\/|$)/) || href.match(/\\/players\\/(\\d+)-/);
+        let mCid = hrefKey.match(/\\/\\d+-(\\d+)$/) || hrefKey.match(/\\/players\\/(\\d+)-/);
         let hid = (mCid && mapaHidratado[String(mCid[1])]) ? mapaHidratado[String(mCid[1])] : {};
+        let np = extraerNombreYPosicion(box, hrefKey);
 
         let clases_box = (typeof box.className === 'string' ? box.className : '') + ' ' + (typeof a.className === 'string' ? a.className : '') + ' ' + (box.getAttribute('data-rarity') || '');
         let texto_inner = box.innerText || box.textContent || '';
         let texto_alts = alts.join(' | ');
         let texto_badges = badges.join(' | ');
         items.push({
-            'href': href,
+            'href': hrefKey + '/',
+            'nombre_dom': np.nombre || '',
+            'posicion': np.pos || '',
             'texto': texto_inner,
             'texto_inner': texto_inner,
             'texto_alts': texto_alts,
@@ -2235,6 +2350,13 @@ def escanear_futgg(page, presupuesto_max, max_paginas=PAGINAS_FUTGG, plataforma=
     }
     return items;
     """
+
+    def _limpiar_nombre_carta_gg(item, match_slug):
+        nom_dom = str(item.get('nombre_dom', '') or '').strip()
+        nom_dom = re.sub(r'\s+', ' ', nom_dom)
+        if 2 <= len(nom_dom) <= 45 and re.search(r'[A-Za-zÀ-ÿ]', nom_dom) and not re.fullmatch(r'(?:GK|CB|LB|RB|LWB|RWB|CDM|CM|CAM|LM|RM|LW|RW|CF|ST|\d+[.,]?\d*[KkMm]?)', nom_dom, flags=re.IGNORECASE):
+            return nom_dom
+        return match_slug.group(1).replace('-', ' ').title()
 
     def _resolver_precios_item(item, tope_max, media_int):
         texto_inner_i = item.get('texto_inner', item.get('texto', ''))
@@ -2274,13 +2396,14 @@ def escanear_futgg(page, presupuesto_max, max_paginas=PAGINAS_FUTGG, plataforma=
             if diag_t.get("ok"):
                 datos_t = page.run_js(script_gg) or []
                 for item in datos_t:
-                    href_limpio = (item.get('href', '') or '').split('?')[0]
+                    href_limpio = (item.get('href', '') or '').split('?')[0].rstrip('/')
                     if not href_limpio or href_limpio in vistos_gg:
                         continue
                     match_slug = re.search(r'/players/\d+-([a-zA-Z0-9\-]+)', href_limpio)
                     if not match_slug:
                         continue
-                    nombre_gg = match_slug.group(1).replace('-', ' ').title()
+                    nombre_gg = _limpiar_nombre_carta_gg(item, match_slug)
+                    posicion_gg = str(item.get('posicion', '') or '').strip().upper()
                     texto_inner = item.get('texto_inner', item.get('texto', ''))
                     texto_alts = item.get('texto_alts', '')
                     texto_badges = item.get('texto_badges', '')
@@ -2306,6 +2429,7 @@ def escanear_futgg(page, presupuesto_max, max_paginas=PAGINAS_FUTGG, plataforma=
                         "Jugador_GG": nombre_fmt,
                         "Nombre_Puro": sin_tildes(nombre_gg).lower(),
                         "Media": media,
+                        "Posicion": posicion_gg,
                         "Tipo_Carta": "TOTW",
                         "Plataforma": etq_plat,
                         "Precio_FUTGG": valor_gg,
@@ -2313,7 +2437,7 @@ def escanear_futgg(page, presupuesto_max, max_paginas=PAGINAS_FUTGG, plataforma=
                         "Precio_Consola": p_con_t,
                         "Es_Extinta": False,
                         "Clave": clave_cruce(nombre_fmt),
-                        "Enlace_GG": f"https://www.fut.gg{href_limpio}" if href_limpio.startswith('/') else href_limpio
+                        "Enlace_GG": f"https://www.fut.gg{href_limpio}/" if href_limpio.startswith('/') else href_limpio
                     })
         except Exception:
             continue
@@ -2378,13 +2502,14 @@ def escanear_futgg(page, presupuesto_max, max_paginas=PAGINAS_FUTGG, plataforma=
             if len(jugadores_gg) >= MAX_JUGADORES:
                 break
             href = item.get('href', '')
-            href_limpio = href.split('?')[0]
+            href_limpio = href.split('?')[0].rstrip('/')
             if not href_limpio or href_limpio in vistos_gg:
                 continue
             match_slug = re.search(r'/players/\d+-([a-zA-Z0-9\-]+)', href_limpio)
             if not match_slug:
                 continue
-            nombre_gg = match_slug.group(1).replace('-', ' ').title()
+            nombre_gg = _limpiar_nombre_carta_gg(item, match_slug)
+            posicion_gg = str(item.get('posicion', '') or '').strip().upper()
             texto_inner = item.get('texto_inner', item.get('texto', ''))
             texto_alts = item.get('texto_alts', '')
             texto_badges = item.get('texto_badges', '')
@@ -2414,6 +2539,7 @@ def escanear_futgg(page, presupuesto_max, max_paginas=PAGINAS_FUTGG, plataforma=
                 "Jugador_GG": nombre_fmt,
                 "Nombre_Puro": sin_tildes(nombre_gg).lower(),
                 "Media": media,
+                "Posicion": posicion_gg,
                 "Tipo_Carta": tipo_carta_gg,
                 "Plataforma": etq_plat,
                 "Precio_FUTGG": 0 if es_ext_final else valor_gg,
@@ -2421,7 +2547,7 @@ def escanear_futgg(page, presupuesto_max, max_paginas=PAGINAS_FUTGG, plataforma=
                 "Precio_Consola": 0 if es_ext_final and etq_plat == "Consola" else p_con_v,
                 "Es_Extinta": es_ext_final,
                 "Clave": clave_cruce(nombre_fmt),
-                "Enlace_GG": f"https://www.fut.gg{href_limpio}" if href_limpio.startswith('/') else href_limpio
+                "Enlace_GG": f"https://www.fut.gg{href_limpio}/" if href_limpio.startswith('/') else href_limpio
             })
 
         if pag == 1:
