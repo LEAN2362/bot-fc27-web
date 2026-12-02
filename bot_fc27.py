@@ -1,12 +1,18 @@
 import os
 import sys
 import re
+import io
 import json
 import math
+import html as html_lib
+import base64
 import random
 import shutil
 import time
 import unicodedata
+import email.utils
+import xml.etree.ElementTree as ET
+from urllib.parse import quote
 import requests
 import gspread
 from datetime import datetime, timedelta, timezone
@@ -15,6 +21,12 @@ import openpyxl
 from openpyxl.styles import Alignment, Font, PatternFill
 import pandas as pd
 from google import genai
+
+try:
+    from PIL import Image, ImageOps
+except Exception:
+    Image = None
+    ImageOps = None
 
 # ==========================================
 # CONFIGURACIÓN GENERAL Y CREDENCIALES (BASE EXCLUSIVA FUT.GG — 10,000 CARTAS + 15M)
@@ -88,6 +100,12 @@ UMBRAL_SUBIDA_EVO_PCT = 35.0
 TOPE_TOTW_DESCARTE = 16500
 COLUMNAS_RADAR_FODDER = ["Media", "Precio_Mas_Barato", "Jugadores_Referencia", "Piso_Compra", "Techo_Venta", "Senal", "Enlace_Optimo"]
 COLUMNAS_RADAR_TOTW = ["Jugador", "Media", "Precio_Actual", "Fuente", "Break_Even_5%", "Precio_Lazy_1h", "Riesgo", "Enlace_Optimo"]
+FILTRADORES_X = ["FutSheriff", "DonkTrading", "WeaverImpha", "ArcadeFUT", "AsyFutTrader", "LeanDesign_"]
+COLUMNAS_RADAR_FILTRACIONES = [
+    "Fecha", "Filtrador", "Categoria", "Titular",
+    "Cartas_O_Medias_Afectadas", "Impacto_Mercado",
+    "Accion_Sugerida", "Nivel_Confianza", "Enlace"
+]
 
 def precio_cumple_piso_media(precio, media):
     """Valida que el precio de una carta de media alta no sea un glitch, estadística ni valor de descarte imposible."""
@@ -149,7 +167,7 @@ def subir_dataframe_gsheets(sh, nombre_hoja, df_subir, max_filas=25000, fecha_co
 def sincronizar_todo_a_google_sheets(
     df_final, fecha_actual, texto_limpio, oraculo_txt,
     df_cartera, df_alertas, df_pnl_excel, df_fodder,
-    df_evos, df_totw, df_domino
+    df_evos, df_totw, df_domino, df_filtraciones=None
 ):
     gc = obtener_cliente_gsheets()
     if not gc:
@@ -195,6 +213,10 @@ def sincronizar_todo_a_google_sheets(
         if not df_domino.empty:
             total_filas += subir_dataframe_gsheets(sh, "Radar_Links_Domino", df_domino, max_filas=500, fecha_corte=fecha_actual)
             hojas_ok += 1
+
+        df_filt_sync = df_filtraciones if (df_filtraciones is not None and not df_filtraciones.empty) else pd.DataFrame(columns=COLUMNAS_RADAR_FILTRACIONES)
+        total_filas += subir_dataframe_gsheets(sh, "Radar_Filtraciones", df_filt_sync, max_filas=200, fecha_corte=fecha_actual)
+        hojas_ok += 1
 
         print(
             f"✅ ¡Google Sheets ('{NOMBRE_SHEET}') actualizado con éxito! "
@@ -263,6 +285,79 @@ def llamar_gemini_turbo(prompt):
                         return resp.text, m.name
                 except Exception:
                     continue
+    except Exception:
+        pass
+    return "", ""
+
+def llamar_gemini_vision_bot(prompt, imagen_bytes):
+    """Analiza una imagen (captura de filtración de X) con Gemini Vision (SDK + fallback REST inlineData)."""
+    if not imagen_bytes:
+        return "", ""
+    img_bytes_opt = bytes(imagen_bytes)
+    mime_type = "image/jpeg"
+    pil_img = None
+    if Image is not None:
+        try:
+            img = Image.open(io.BytesIO(img_bytes_opt))
+            if ImageOps is not None:
+                img = ImageOps.exif_transpose(img)
+            if img.mode not in ("RGB", "L"):
+                img = img.convert("RGB")
+            elif img.mode == "L":
+                img = img.convert("RGB")
+            if img.width > 1600:
+                ratio = 1600.0 / float(img.width)
+                img = img.resize((1600, max(1, int(img.height * ratio))), Image.LANCZOS)
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=88, optimize=True)
+            img_bytes_opt = buf.getvalue()
+            pil_img = img
+        except Exception:
+            pil_img = None
+
+    modelos_vis = ["gemini-2.5-flash", "models/gemini-2.5-flash", "gemini-2.0-flash", "models/gemini-2.0-flash"]
+    try:
+        client = genai.Client(api_key=GEMINI_API_KEY)
+        for mod in modelos_vis:
+            try:
+                if pil_img is not None:
+                    resp = client.models.generate_content(model=mod, contents=[prompt, pil_img])
+                else:
+                    from google.genai import types as genai_types
+                    parte_img = genai_types.Part.from_bytes(data=img_bytes_opt, mime_type=mime_type)
+                    resp = client.models.generate_content(model=mod, contents=[prompt, parte_img])
+                if resp and getattr(resp, "text", None):
+                    return resp.text, mod
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+    # Fallback REST API inlineData base64
+    try:
+        b64_img = base64.b64encode(img_bytes_opt).decode("ascii")
+        payload = {
+            "contents": [{
+                "parts": [
+                    {"text": prompt},
+                    {"inlineData": {"mimeType": mime_type, "data": b64_img}}
+                ]
+            }]
+        }
+        for mod_rest in ["gemini-2.5-flash", "gemini-2.0-flash"]:
+            try:
+                url_rest = f"https://generativelanguage.googleapis.com/v1beta/models/{mod_rest}:generateContent?key={GEMINI_API_KEY}"
+                r = requests.post(url_rest, json=payload, timeout=25)
+                if r.status_code == 200:
+                    data = r.json()
+                    cands = data.get("candidates") or []
+                    if cands:
+                        partes = (cands[0].get("content") or {}).get("parts") or []
+                        txt = "".join(str(p.get("text", "")) for p in partes).strip()
+                        if txt:
+                            return txt, f"rest/{mod_rest}"
+            except Exception:
+                continue
     except Exception:
         pass
     return "", ""
@@ -2619,9 +2714,550 @@ def detectar_evoluciones(datos_procesados):
         txt_evo += f"👤 [*{str(row['Jugador']).split(' (')[0]}*]({row['Enlace']}) ({row['Origen_Alerta']})\n🚀 Precio: `{row['Precio_Base']:,}` ➡️ `{row['Precio_Explosivo']:,} mnds`\n📈 Subida brutal: `+{row['Subida_%']}%`\n\n"
     return txt_evo, df_evos
 
-def procesar_mensajes_telegram(df_cartera, df_viejo, df_evos_viejo, df_alertas):
+# ==========================================
+# MÓDULO DE INTELIGENCIA DE FILTRACIONES EN X (TWITTER) + GEMINI FLASH
+# ==========================================
+_HEADERS_X_ESCRITORIO = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9,es;q=0.8",
+    "Referer": "https://platform.twitter.com/",
+}
+
+def _normalizar_fecha_tuit(fecha_raw):
+    """Convierte timestamps de Twitter/RSS/ISO a hora Argentina (UTC-3, YYYY-MM-DD HH:MM)."""
+    txt = str(fecha_raw or "").strip()
+    if not txt:
+        return ahora_arg().strftime("%Y-%m-%d %H:%M")
+    tz_arg = timezone(timedelta(hours=-3))
+    # 1. RFC-2822 (Twitter created_at y RSS pubDate)
+    try:
+        dt_rfc = email.utils.parsedate_to_datetime(txt)
+        if dt_rfc is not None:
+            if dt_rfc.tzinfo is None:
+                dt_rfc = dt_rfc.replace(tzinfo=timezone.utc)
+            return dt_rfc.astimezone(tz_arg).strftime("%Y-%m-%d %H:%M")
+    except Exception:
+        pass
+    # 2. ISO-8601
+    try:
+        iso_norm = txt.replace("Z", "+00:00")
+        dt_iso = datetime.fromisoformat(iso_norm)
+        if dt_iso.tzinfo is None:
+            dt_iso = dt_iso.replace(tzinfo=timezone.utc)
+        return dt_iso.astimezone(tz_arg).strftime("%Y-%m-%d %H:%M")
+    except Exception:
+        pass
+    # 3. Formatos directos YYYY-MM-DD HH:MM
+    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S", "%a %b %d %H:%M:%S %z %Y"):
+        try:
+            dt_p = datetime.strptime(txt, fmt)
+            if dt_p.tzinfo is not None:
+                dt_p = dt_p.astimezone(tz_arg)
+            return dt_p.strftime("%Y-%m-%d %H:%M")
+        except Exception:
+            continue
+    return ahora_arg().strftime("%Y-%m-%d %H:%M")
+
+def _limpiar_texto_tuit(texto_raw):
+    """Decodifica entidades HTML, elimina tags y compacta espacios."""
+    if not texto_raw:
+        return ""
+    s = html_lib.unescape(str(texto_raw))
+    s = re.sub(r"<[^>]+>", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+def _parsear_next_data_syndication(html_text, usuario, max_por_cuenta=5):
+    """Extrae tuits recientes desde el bloque JSON __NEXT_DATA__ de cdn.syndication.twimg.com."""
+    tuits = []
+    if not html_text:
+        return tuits
+    m = re.search(
+        r'<script[^>]*id=["\']__NEXT_DATA__["\'][^>]*>(.*?)</script>',
+        str(html_text),
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    if not m:
+        return tuits
+    try:
+        data = json.loads(m.group(1).strip())
+    except Exception:
+        return tuits
+
+    entries = (
+        data.get("props", {})
+        .get("pageProps", {})
+        .get("timeline", {})
+        .get("entries", [])
+    )
+    if not isinstance(entries, list):
+        entries = []
+
+    vistos_id = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        content = entry.get("content") or {}
+        tweet = content.get("tweet") if isinstance(content, dict) else None
+        if not isinstance(tweet, dict):
+            continue
+
+        tweet_id = str(tweet.get("id_str") or tweet.get("id") or "").strip()
+        if tweet_id and tweet_id in vistos_id:
+            continue
+
+        texto_bruto = tweet.get("full_text") or tweet.get("text") or ""
+        if not texto_bruto and isinstance(tweet.get("retweeted_status"), dict):
+            rt = tweet["retweeted_status"]
+            texto_bruto = rt.get("full_text") or rt.get("text") or ""
+        texto_limpio = _limpiar_texto_tuit(texto_bruto)
+        if not texto_limpio:
+            continue
+
+        user_obj = tweet.get("user") if isinstance(tweet.get("user"), dict) else {}
+        screen_name = str(user_obj.get("screen_name") or usuario).strip().lstrip("@") or usuario
+        fecha_norm = _normalizar_fecha_tuit(tweet.get("created_at", ""))
+        enlace = f"https://x.com/{screen_name}/status/{tweet_id}" if tweet_id else f"https://x.com/{screen_name}"
+
+        if tweet_id:
+            vistos_id.add(tweet_id)
+        tuits.append({
+            "id": tweet_id,
+            "filtrador": f"@{screen_name}",
+            "fecha": fecha_norm,
+            "texto": texto_limpio,
+            "enlace": enlace,
+            "fuente": "syndication",
+        })
+
+    # Ordenar del más reciente al más antiguo (por id numérico si existe, si no por fecha)
+    def _clave_orden_tuit(t):
+        tid = str(t.get("id", ""))
+        return (int(tid) if tid.isdigit() else 0, str(t.get("fecha", "")))
+
+    tuits.sort(key=_clave_orden_tuit, reverse=True)
+    return tuits[:max(1, int(max_por_cuenta))]
+
+def _parsear_rss_tuits(xml_text, usuario, max_por_cuenta=5):
+    """Parser genérico RSS/Atom para fallback de Nitter o buscadores indexados."""
+    tuits = []
+    if not xml_text:
+        return tuits
+    try:
+        root = ET.fromstring(xml_text.strip().encode("utf-8", errors="ignore"))
+    except Exception:
+        return tuits
+
+    items = root.findall(".//item")
+    vistos_link = set()
+    for item in items:
+        titulo = _limpiar_texto_tuit(item.findtext("title") or "")
+        desc = _limpiar_texto_tuit(item.findtext("description") or "")
+        link = (item.findtext("link") or "").strip()
+        pub_date = (item.findtext("pubDate") or "").strip()
+
+        texto = desc if len(desc) >= len(titulo) else titulo
+        if not texto or len(texto) < 12:
+            continue
+
+        # Normalizar enlaces de mirrors Nitter a x.com para deduplicación consistente
+        if link:
+            m_st = re.search(r"/([A-Za-z0-9_]+)/status/(\d+)", link)
+            if m_st:
+                link = f"https://x.com/{m_st.group(1)}/status/{m_st.group(2)}"
+            if link in vistos_link:
+                continue
+            vistos_link.add(link)
+
+        tuits.append({
+            "id": "",
+            "filtrador": f"@{str(usuario).lstrip('@')}",
+            "fecha": _normalizar_fecha_tuit(pub_date),
+            "texto": texto[:500],
+            "enlace": link or f"https://x.com/{str(usuario).lstrip('@')}",
+            "fuente": "rss_fallback",
+        })
+        if len(tuits) >= max(1, int(max_por_cuenta)):
+            break
+    return tuits
+
+def _obtener_tuits_fallback_rss(usuario, max_por_cuenta=5, headers=None):
+    """Fallback automático vía RSS público / búsqueda indexada si X syndication devuelve 429 o bloqueo."""
+    hdrs = headers or _HEADERS_X_ESCRITORIO
+    u_clean = str(usuario).strip().lstrip("@")
+    q_google = quote(f'"{u_clean}" (FC 27 OR "EA FC" OR SBC OR Evo OR Leak)')
+    urls_fallback = [
+        f"https://xcancel.com/{u_clean}/rss",
+        f"https://nitter.poast.org/{u_clean}/rss",
+        f"https://www.bing.com/search?q=site:x.com/{u_clean}/status&format=rss",
+        f"https://news.google.com/rss/search?q={q_google}&hl=en-US&gl=US&ceid=US:en",
+    ]
+    for url_fb in urls_fallback:
+        try:
+            r = requests.get(url_fb, headers=hdrs, timeout=8)
+            if r.status_code == 200 and r.text and ("<rss" in r.text.lower() or "<item" in r.text.lower()):
+                res = _parsear_rss_tuits(r.text, u_clean, max_por_cuenta=max_por_cuenta)
+                if res:
+                    return res
+        except Exception:
+            continue
+    return []
+
+def obtener_filtraciones_x(max_por_cuenta=5, cuentas=None):
+    """
+    Recolector resiliente de filtradores de X sin API paga ni login.
+    1) Intenta cdn.syndication.twimg.com (__NEXT_DATA__).
+    2) Si recibe 429/bloqueo o vacío, usa fallback RSS/búsqueda indexada.
+    Nunca lanza excepciones hacia el ciclo principal de FUT.GG.
+    """
+    tuits_totales = []
+    vistos_clave = set()
+    lista_cuentas = list(cuentas) if cuentas is not None else list(FILTRADORES_X)
+    try:
+        print(f"\n🐦 [Radar X] Consultando {len(lista_cuentas)} cuentas de filtradores (máx {max_por_cuenta}/cuenta)...")
+        for usuario in lista_cuentas:
+            u_clean = str(usuario).strip().lstrip("@")
+            if not u_clean:
+                continue
+            tuits_cuenta = []
+            try:
+                url_syn = f"https://cdn.syndication.twimg.com/srv/timeline-profile/screen-name/{u_clean}"
+                resp = requests.get(url_syn, headers=_HEADERS_X_ESCRITORIO, timeout=10)
+                if resp.status_code == 200:
+                    tuits_cuenta = _parsear_next_data_syndication(resp.text, u_clean, max_por_cuenta=max_por_cuenta)
+                elif resp.status_code in (429, 403, 500, 502, 503):
+                    print(f"   ⚠️ [Radar X] @{u_clean} syndication HTTP {resp.status_code} -> activando fallback RSS...")
+            except Exception as e_syn:
+                print(f"   ⚠️ [Radar X] @{u_clean} error syndication: {e_syn} -> fallback RSS...")
+
+            if not tuits_cuenta:
+                try:
+                    tuits_cuenta = _obtener_tuits_fallback_rss(u_clean, max_por_cuenta=max_por_cuenta, headers=_HEADERS_X_ESCRITORIO)
+                except Exception:
+                    tuits_cuenta = []
+
+            for t in tuits_cuenta:
+                clave_t = (t.get("enlace") or "").split("?")[0].strip().lower() or sin_tildes(t.get("texto", "")[:90]).lower()
+                if clave_t and clave_t not in vistos_clave:
+                    vistos_clave.add(clave_t)
+                    tuits_totales.append(t)
+
+            time.sleep(0.35)
+        print(f"✅ [Radar X] Recolectados {len(tuits_totales)} tuits recientes de filtradores.")
+    except Exception as e_x:
+        print(f"⚠️ [Radar X] Error general no bloqueante: {e_x}")
+    return tuits_totales
+
+def _normalizar_categoria_leak(cat_raw):
+    c = sin_tildes(str(cat_raw or "")).strip().lower()
+    if "sbc" in c or "desaf" in c or "marquee" in c or "potm" in c:
+        return "SBC"
+    if "evo" in c:
+        return "Evolucion"
+    if "promo" in c or "evento" in c or "totw" in c or "toty" in c or "tots" in c or "icono" in c or "hero" in c:
+        return "Promo"
+    if "sobre" in c or "pack" in c or "tienda" in c or "store" in c or "pick" in c:
+        return "Sobre"
+    return "Mercado"
+
+def _normalizar_impacto_leak(imp_raw):
+    i = sin_tildes(str(imp_raw or "")).strip().lower()
+    if any(k in i for k in ["alcista", "subida", "bull", "up", "positiv", "compra"]):
+        return "Alcista"
+    if any(k in i for k in ["bajista", "bajada", "bear", "crash", "panic", "down", "caida", "negativ"]):
+        return "Bajista"
+    return "Neutro"
+
+def _normalizar_confianza_leak(conf_raw):
+    c = sin_tildes(str(conf_raw or "")).strip().lower()
+    if any(k in c for k in ["alto", "alta", "high", "confirm"]):
+        return "Alto"
+    return "Medio"
+
+def _parsear_json_filtraciones_ia(texto_raw, tuits_crudos=None):
+    """Extrae y normaliza estrictamente el arreglo JSON de filtraciones devuelto por Gemini."""
+    if not texto_raw:
+        return []
+    limpio = str(texto_raw).strip()
+    limpio = re.sub(r"^```(?:json)?\s*", "", limpio, flags=re.IGNORECASE)
+    limpio = re.sub(r"\s*```$", "", limpio)
+
+    obj = None
+    try:
+        obj = json.loads(limpio)
+    except Exception:
+        m_arr = re.search(r"\[.*\]", limpio, flags=re.DOTALL)
+        if m_arr:
+            try:
+                obj = json.loads(m_arr.group(0))
+            except Exception:
+                obj = None
+        if obj is None:
+            m_obj = re.search(r"\{.*\}", limpio, flags=re.DOTALL)
+            if m_obj:
+                try:
+                    parsed_single = json.loads(m_obj.group(0))
+                    obj = [parsed_single] if isinstance(parsed_single, dict) else None
+                except Exception:
+                    obj = None
+
+    if isinstance(obj, dict):
+        for k_wrap in ("filtraciones", "leaks", "items", "data"):
+            if isinstance(obj.get(k_wrap), list):
+                obj = obj[k_wrap]
+                break
+        else:
+            obj = [obj]
+
+    if not isinstance(obj, list):
+        return []
+
+    # Mapa auxiliar de enlaces por filtrador desde tuits crudos
+    enlaces_por_filtrador = {}
+    for t in (tuits_crudos or []):
+        f_key = str(t.get("filtrador", "")).strip().lower()
+        if f_key and t.get("enlace") and f_key not in enlaces_por_filtrador:
+            enlaces_por_filtrador[f_key] = str(t.get("enlace", "")).strip()
+
+    ahora_str = ahora_arg().strftime("%Y-%m-%d %H:%M")
+    resultados = []
+    for it in obj:
+        if not isinstance(it, dict):
+            continue
+        titular = _limpiar_texto_tuit(it.get("Titular") or it.get("titular") or "")
+        if not titular or len(titular) < 5:
+            continue
+        filtrador = str(it.get("Filtrador") or it.get("filtrador") or "@RadarX").strip()
+        if filtrador and not filtrador.startswith("@"):
+            filtrador = "@" + filtrador.lstrip("@")
+        fecha_it = str(it.get("Fecha") or it.get("fecha") or "").strip() or ahora_str
+        categoria = _normalizar_categoria_leak(it.get("Categoria") or it.get("categoria"))
+        afectadas = _limpiar_texto_tuit(
+            it.get("Cartas_O_Medias_Afectadas") or it.get("cartas_o_medias_afectadas") or "Mercado General"
+        )
+        impacto = _normalizar_impacto_leak(it.get("Impacto_Mercado") or it.get("impacto_mercado"))
+        accion = _limpiar_texto_tuit(
+            it.get("Accion_Sugerida") or it.get("accion_sugerida") or "Monitorear pánico y pisos en FUT.GG."
+        )
+        confianza = _normalizar_confianza_leak(it.get("Nivel_Confianza") or it.get("nivel_confianza"))
+        enlace = str(it.get("Enlace") or it.get("enlace") or "").strip()
+        if not enlace:
+            enlace = enlaces_por_filtrador.get(filtrador.lower(), "")
+
+        resultados.append({
+            "Fecha": fecha_it,
+            "Filtrador": filtrador,
+            "Categoria": categoria,
+            "Titular": titular[:240],
+            "Cartas_O_Medias_Afectadas": afectadas[:200],
+            "Impacto_Mercado": impacto,
+            "Accion_Sugerida": accion[:280],
+            "Nivel_Confianza": confianza,
+            "Enlace": enlace,
+        })
+    return resultados
+
+def _resumen_fodder_para_prompt(df_fodder_actual):
+    if df_fodder_actual is None or getattr(df_fodder_actual, "empty", True):
+        return "Sin pisos de fodder adjuntos."
+    lineas = []
+    try:
+        for _, r in df_fodder_actual.iterrows():
+            med = r.get("Media", "")
+            p = r.get("Precio_Mas_Barato", "")
+            sen = r.get("Senal", "")
+            lineas.append(f"Media {med}: {p} mnds ({sen})")
+    except Exception:
+        return "Sin pisos de fodder adjuntos."
+    return " | ".join(lineas) if lineas else "Sin pisos de fodder adjuntos."
+
+def analizar_filtraciones_con_ia(tuits_crudos, df_fodder_actual=None, es_manual=False):
+    """Procesa tuits crudos con Gemini Flash, filtra spam/sorteos y devuelve señales estructuradas."""
+    if not tuits_crudos:
+        return []
+    try:
+        fodder_ctx = _resumen_fodder_para_prompt(df_fodder_actual)
+        bloques_tuits = []
+        for idx, t in enumerate(tuits_crudos[:40], 1):
+            bloques_tuits.append(
+                f"{idx}. [{t.get('fecha', '')}] {t.get('filtrador', '@X')} | "
+                f"Enlace: {t.get('enlace', '')}\n   Texto: {t.get('texto', '')}"
+            )
+        texto_tuits = "\n".join(bloques_tuits)
+        regla_filtro = (
+            "Esta filtración fue enviada manualmente por el usuario trader: clasificala y generá una señal accionable salvo que sea completamente ajena a EA FC."
+            if es_manual
+            else "FILTRÁ Y DESCARTÁ estrictamente sorteos (giveaways), spam, links de afiliados, encuestas sin info, memes, respuestas sin contexto o tuits irrelevantes. Incluí ÚNICAMENTE filtraciones reales de SBCs, Evoluciones, Promos, Sobres de Tienda o movimientos de mercado de EA Sports FC 27."
+        )
+
+        prompt = f"""
+Actuá como Analista Cuantitativo de Filtraciones (Leaks) y Trading de EA Sports FC 27.
+Contexto actual de pisos de Fodder (FUT.GG): {fodder_ctx}
+{regla_filtro}
+
+TUITS / MENSAJES A ANALIZAR:
+{texto_tuits}
+
+Devolvé ÚNICAMENTE un JSON válido (un arreglo JSON puro, SIN markdown, SIN bloques ```json, SIN texto adicional antes ni después). Si no hay filtraciones reales, devolvé exactamente `[]`.
+Cada objeto del arreglo DEBE tener exactamente estas claves:
+[
+  {{
+    "Fecha": "YYYY-MM-DD HH:MM",
+    "Filtrador": "@usuario",
+    "Categoria": "SBC | Evolucion | Promo | Sobre | Mercado",
+    "Titular": "Resumen claro en español de la filtración (máx 140 chars)",
+    "Cartas_O_Medias_Afectadas": "Ej: Medias 86-88, TOTW, Liga Premier, o jugador específico",
+    "Impacto_Mercado": "Alcista | Bajista | Neutro",
+    "Accion_Sugerida": "Acción concreta de trading (comprar/vender/esperar + timing)",
+    "Nivel_Confianza": "Alto | Medio",
+    "Enlace": "URL exacta del tuit si existía en la entrada, o cadena vacía"
+  }}
+]
+"""
+        resp_txt, _ = llamar_gemini_turbo(prompt)
+        return _parsear_json_filtraciones_ia(resp_txt, tuits_crudos=tuits_crudos)
+    except Exception as e_ia:
+        print(f"⚠️ [Radar X IA] Error analizando filtraciones con Gemini: {e_ia}")
+        return []
+
+def descargar_foto_telegram(file_id):
+    """Descarga los bytes de una foto enviada/reenviada al bot de Telegram."""
+    try:
+        r_info = requests.get(
+            f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getFile",
+            params={"file_id": file_id},
+            timeout=10,
+        ).json()
+        file_path = (r_info.get("result") or {}).get("file_path")
+        if not file_path:
+            return None
+        r_bin = requests.get(
+            f"https://api.telegram.org/file/bot{TELEGRAM_TOKEN}/{file_path}",
+            timeout=15,
+        )
+        if r_bin.status_code == 200 and r_bin.content:
+            return r_bin.content
+    except Exception as e_dl:
+        print(f"⚠️ [Telegram Foto] Error descargando imagen: {e_dl}")
+    return None
+
+def analizar_leak_imagen_con_ia(imagen_bytes, caption="", df_fodder_actual=None):
+    """Analiza una captura de pantalla de una filtración de X reenviada por Telegram usando Gemini Vision."""
+    if not imagen_bytes:
+        return []
+    try:
+        fodder_ctx = _resumen_fodder_para_prompt(df_fodder_actual)
+        ahora_str = ahora_arg().strftime("%Y-%m-%d %H:%M")
+        nota_cap = f"Nota del usuario: {caption}" if caption else "Sin nota adicional."
+        prompt = f"""
+Actuá como Analista Cuantitativo de Filtraciones (Leaks) y Trading de EA Sports FC 27.
+El usuario reenvió esta captura de pantalla de una filtración de X (Twitter) o comunidad de FC 27.
+Fecha actual (ARG): {ahora_str}
+Pisos actuales de Fodder (FUT.GG): {fodder_ctx}
+{nota_cap}
+
+Leé el texto, el @usuario filtrador (si aparece; si no, usá "@Telegram_Captura"), las cartas/medias/requisitos o sobres visibles en la imagen y devolvé ÚNICAMENTE un JSON válido (arreglo JSON puro, SIN markdown ni texto extra). Si la imagen no contiene información de FC 27 / trading, devolvé `[]`.
+Formato estricto:
+[
+  {{
+    "Fecha": "{ahora_str}",
+    "Filtrador": "@usuario_en_captura_o_Telegram_Captura",
+    "Categoria": "SBC | Evolucion | Promo | Sobre | Mercado",
+    "Titular": "Resumen claro en español de la filtración vista en la imagen",
+    "Cartas_O_Medias_Afectadas": "Medias, jugadores, ligas o tipo de carta afectada",
+    "Impacto_Mercado": "Alcista | Bajista | Neutro",
+    "Accion_Sugerida": "Acción concreta de trading (qué comprar/vender y cuándo)",
+    "Nivel_Confianza": "Alto | Medio",
+    "Enlace": ""
+  }}
+]
+"""
+        resp_txt, _ = llamar_gemini_vision_bot(prompt, imagen_bytes)
+        return _parsear_json_filtraciones_ia(resp_txt)
+    except Exception as e_vis:
+        print(f"⚠️ [Radar X Vision] Error analizando imagen de leak: {e_vis}")
+        return []
+
+def _clave_dedup_filtracion(titular, enlace=""):
+    """Genera claves normalizadas de enlace y titular para evitar duplicados en Radar_Filtraciones."""
+    link_norm = str(enlace or "").split("?")[0].strip().rstrip("/").lower()
+    tit_norm = re.sub(r"[^a-z0-9]+", " ", sin_tildes(str(titular or "")).lower()).strip()
+    return link_norm, tit_norm
+
+def fusionar_filtraciones_nuevas(df_existente, nuevas_filtraciones, max_filas=150):
+    """Deduplica filtraciones contra Radar_Filtraciones existente y devuelve (df_actualizado, solo_nuevas)."""
+    if df_existente is not None and not df_existente.empty:
+        df_base = df_existente.copy()
+        for col in COLUMNAS_RADAR_FILTRACIONES:
+            if col not in df_base.columns:
+                df_base[col] = ""
+        df_base = df_base[COLUMNAS_RADAR_FILTRACIONES].fillna("").astype(str)
+    else:
+        df_base = pd.DataFrame(columns=COLUMNAS_RADAR_FILTRACIONES)
+
+    enlaces_vistos = set()
+    titulares_vistos = set()
+    for _, row in df_base.iterrows():
+        lk, tt = _clave_dedup_filtracion(row.get("Titular", ""), row.get("Enlace", ""))
+        if lk:
+            enlaces_vistos.add(lk)
+        if tt:
+            titulares_vistos.add(tt)
+
+    solo_nuevas = []
+    for leak in (nuevas_filtraciones or []):
+        if not isinstance(leak, dict):
+            continue
+        lk, tt = _clave_dedup_filtracion(leak.get("Titular", ""), leak.get("Enlace", ""))
+        if not tt:
+            continue
+        if (lk and lk in enlaces_vistos) or (tt in titulares_vistos):
+            continue
+        if lk:
+            enlaces_vistos.add(lk)
+        titulares_vistos.add(tt)
+        fila_norm = {col: str(leak.get(col, "") or "") for col in COLUMNAS_RADAR_FILTRACIONES}
+        solo_nuevas.append(fila_norm)
+
+    if solo_nuevas:
+        df_nuevas = pd.DataFrame(solo_nuevas, columns=COLUMNAS_RADAR_FILTRACIONES)
+        df_comb = pd.concat([df_base, df_nuevas], ignore_index=True)
+        if len(df_comb) > max_filas:
+            df_comb = df_comb.tail(max_filas).reset_index(drop=True)
+        return df_comb, solo_nuevas
+    return df_base, []
+
+def notificar_filtraciones_alto_impacto(nuevas_filtraciones):
+    """Envía alerta formateada a Telegram por cada filtración nueva de Nivel_Confianza == 'Alto'."""
+    for lk in (nuevas_filtraciones or []):
+        if str(lk.get("Nivel_Confianza", "")).strip().lower() != "alto":
+            continue
+        imp = str(lk.get("Impacto_Mercado", "Neutro"))
+        badge_imp = "🟢 *ALCISTA*" if imp == "Alcista" else ("🔴 *BAJISTA*" if imp == "Bajista" else "🟡 *NEUTRO*")
+        enlace = str(lk.get("Enlace", "")).strip()
+        linea_link = f"\n🔗 [Ver publicación original en X]({enlace})" if enlace.startswith("http") else ""
+        msg = (
+            f"🚨 *FILTRACIÓN X — IMPACTO ALTO* 🚨\n"
+            f"━━━━━━━━━━━━━━━━━━\n"
+            f"🏷️ *Categoría:* `{lk.get('Categoria', 'Mercado')}` | 📊 *Impacto:* {badge_imp}\n"
+            f"🐦 *Fuente:* `{lk.get('Filtrador', '@X')}` | 🕒 `{lk.get('Fecha', '')}`\n"
+            f"📰 *Titular:* {lk.get('Titular', '')}\n"
+            f"🎯 *Afecta:* `{lk.get('Cartas_O_Medias_Afectadas', 'General')}`\n"
+            f"⚡ *Acción Sugerida:* {lk.get('Accion_Sugerida', '')}"
+            f"{linea_link}"
+        )
+        enviar_alerta_telegram(msg)
+
+def procesar_mensajes_telegram(df_cartera, df_viejo, df_evos_viejo, df_alertas, df_filtraciones=None):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getUpdates"
     hubo_cambios = False
+    if df_filtraciones is None or df_filtraciones.empty:
+        df_filtraciones = pd.DataFrame(columns=COLUMNAS_RADAR_FILTRACIONES)
     try:
         r = requests.get(url, timeout=10).json()
         if r.get("ok") and r.get("result"):
@@ -2639,12 +3275,84 @@ def procesar_mensajes_telegram(df_cartera, df_viejo, df_evos_viejo, df_alertas):
             for msg in r["result"]:
                 update_id = msg["update_id"]
                 max_update_id = max(max_update_id, update_id)
-                texto = msg.get("message", {}).get("text", "").strip()
+                m_obj = msg.get("message") or msg.get("channel_post") or {}
+                texto = (m_obj.get("text") or "").strip()
+                caption = (m_obj.get("caption") or "").strip()
+                fotos = m_obj.get("photo") or []
+
+                # Soporte de foto reenviada de filtración de X -> Gemini Vision -> Radar_Filtraciones
+                if fotos:
+                    try:
+                        file_id_hd = fotos[-1].get("file_id")
+                        if file_id_hd:
+                            img_bytes = descargar_foto_telegram(file_id_hd)
+                            if img_bytes:
+                                leaks_img = analizar_leak_imagen_con_ia(img_bytes, caption=caption)
+                                if leaks_img:
+                                    df_filtraciones, nuevas_img = fusionar_filtraciones_nuevas(df_filtraciones, leaks_img)
+                                    hubo_cambios = True
+                                    lk0 = nuevas_img[0] if nuevas_img else leaks_img[0]
+                                    imp0 = lk0.get("Impacto_Mercado", "Neutro")
+                                    em0 = "🟢" if imp0 == "Alcista" else ("🔴" if imp0 == "Bajista" else "🟡")
+                                    enviar_alerta_telegram(
+                                        f"🚨 *FILTRACIÓN VISUAL REGISTRADA EN RADAR X*\n━━━━━━━━━━━━━━━━━━\n"
+                                        f"🏷️ `{lk0.get('Categoria', 'Mercado')}` | {em0} *{imp0}* | Confianza: `{lk0.get('Nivel_Confianza', 'Medio')}`\n"
+                                        f"📰 {lk0.get('Titular', '')}\n"
+                                        f"🎯 *Afecta:* `{lk0.get('Cartas_O_Medias_Afectadas', 'General')}`\n"
+                                        f"⚡ *Acción:* {lk0.get('Accion_Sugerida', '')}"
+                                    )
+                                else:
+                                    enviar_alerta_telegram("ℹ️ Recibí la foto, pero Gemini no detectó una filtración accionable de FC 27.")
+                    except Exception as e_f:
+                        print(f"⚠️ Error procesando foto de leak en Telegram: {e_f}")
+                    if not texto:
+                        continue
+
                 if not texto:
                     continue
                 t_low = texto.lower()
 
-                if t_low.startswith("/analizar "):
+                if t_low.startswith("leak:") or t_low.startswith("/leak "):
+                    try:
+                        texto_leak = texto.split(":", 1)[1].strip() if t_low.startswith("leak:") else texto.split(" ", 1)[1].strip()
+                        if texto_leak:
+                            tuit_manual = [{
+                                "id": "",
+                                "filtrador": "@Telegram_Manual",
+                                "fecha": ahora_arg().strftime("%Y-%m-%d %H:%M"),
+                                "texto": texto_leak,
+                                "enlace": "",
+                                "fuente": "telegram_manual",
+                            }]
+                            leaks_txt = analizar_filtraciones_con_ia(tuit_manual, es_manual=True)
+                            if not leaks_txt:
+                                leaks_txt = [{
+                                    "Fecha": ahora_arg().strftime("%Y-%m-%d %H:%M"),
+                                    "Filtrador": "@Telegram_Manual",
+                                    "Categoria": "Mercado",
+                                    "Titular": texto_leak[:200],
+                                    "Cartas_O_Medias_Afectadas": "Revisar mercado FUT.GG",
+                                    "Impacto_Mercado": "Neutro",
+                                    "Accion_Sugerida": "Monitorear pisos en FUT.GG antes del drop.",
+                                    "Nivel_Confianza": "Medio",
+                                    "Enlace": "",
+                                }]
+                            df_filtraciones, nuevas_txt = fusionar_filtraciones_nuevas(df_filtraciones, leaks_txt)
+                            hubo_cambios = True
+                            lk0 = nuevas_txt[0] if nuevas_txt else leaks_txt[0]
+                            imp0 = lk0.get("Impacto_Mercado", "Neutro")
+                            em0 = "🟢" if imp0 == "Alcista" else ("🔴" if imp0 == "Bajista" else "🟡")
+                            enviar_alerta_telegram(
+                                f"🚨 *FILTRACIÓN AGREGADA A RADAR X*\n━━━━━━━━━━━━━━━━━━\n"
+                                f"🏷️ `{lk0.get('Categoria', 'Mercado')}` | {em0} *{imp0}* | Confianza: `{lk0.get('Nivel_Confianza', 'Medio')}`\n"
+                                f"📰 {lk0.get('Titular', '')}\n"
+                                f"🎯 *Afecta:* `{lk0.get('Cartas_O_Medias_Afectadas', 'General')}`\n"
+                                f"⚡ *Acción:* {lk0.get('Accion_Sugerida', '')}"
+                            )
+                    except Exception as e_lk:
+                        print(f"⚠️ Error procesando Leak manual en Telegram: {e_lk}")
+
+                elif t_low.startswith("/analizar "):
                     jug_lupa = texto.split(" ", 1)[1].strip()
                     respuesta_lupa = analizar_jugador_individual(jug_lupa, df_viejo)
                     enviar_alerta_telegram(respuesta_lupa)
@@ -2670,6 +3378,7 @@ def procesar_mensajes_telegram(df_cartera, df_viejo, df_evos_viejo, df_alertas):
                         "🛠️ *CENTRO DE COMANDOS FC27 (BASE EXCLUSIVA FUT.GG 10,000 CARTAS)*\n━━━━━━━━━━━━━━━━━━\n"
                         "• `Compra: Jugador, Precio` _(guarda costo, Lazy y Stop-Loss)_\n"
                         "• `Venta: Jugador, Precio` ➡️ Cierra trade y calcula Costeo Variable\n"
+                        "• `Leak: Texto de filtración` _(o reenviá una foto de X)_ ➡️ Analiza con IA y suma al Radar X\n"
                         "• `⚡ Flipping / Gangas` ➡️ Filtra rebotes rápidos vs Cuchillos cayendo\n"
                         "• `🔗 Links Dominó` ➡️ Cartas dormidas de 2da ola por Evos/SBC\n"
                         "• `📊 Estado P&L` ➡️ Estado de Resultados, VNR y Rotación de Stock\n"
@@ -2763,7 +3472,7 @@ def procesar_mensajes_telegram(df_cartera, df_viejo, df_evos_viejo, df_alertas):
                 requests.get(f"{url}?offset={max_update_id + 1}", timeout=10)
     except Exception:
         pass
-    return df_cartera, df_alertas, hubo_cambios
+    return df_cartera, df_alertas, df_filtraciones, hubo_cambios
 
 def verificar_alertas_sniper(datos_finales, df_alertas):
     if df_alertas.empty or not datos_finales:
@@ -2823,6 +3532,7 @@ def cargar_estado_excel():
     df_evos_viejo = pd.DataFrame()
     df_cartera = pd.DataFrame(columns=columnas_cartera)
     df_alertas = pd.DataFrame(columns=columnas_alertas)
+    df_filtraciones = pd.DataFrame(columns=COLUMNAS_RADAR_FILTRACIONES)
     historial_precios = {}
 
     if os.path.exists(archivo_excel):
@@ -2867,6 +3577,14 @@ def cargar_estado_excel():
             df_alertas = df_al
         except Exception:
             pass
+        try:
+            df_fl = pd.read_excel(archivo_excel, sheet_name="Radar_Filtraciones")
+            for col_f in COLUMNAS_RADAR_FILTRACIONES:
+                if col_f not in df_fl.columns:
+                    df_fl[col_f] = ""
+            df_filtraciones = df_fl[COLUMNAS_RADAR_FILTRACIONES].fillna("").astype(str)
+        except Exception:
+            pass
 
     if df_viejo is None or df_viejo.empty:
         gc = obtener_cliente_gsheets()
@@ -2891,10 +3609,16 @@ def cargar_estado_excel():
                         df_c_gs[col_n] = pd.to_numeric(df_c_gs[col_n], errors="coerce").fillna(1 if col_n == "Cantidad" else 0)
                     df_c_gs["Cantidad"] = df_c_gs["Cantidad"].clip(lower=1).astype(int)
                     df_cartera = df_c_gs[columnas_cartera]
+                df_f_gs = leer_hoja_gsheets_segura(sh, "Radar_Filtraciones")
+                if not df_f_gs.empty:
+                    for col_f in COLUMNAS_RADAR_FILTRACIONES:
+                        if col_f not in df_f_gs.columns:
+                            df_f_gs[col_f] = ""
+                    df_filtraciones = df_f_gs[COLUMNAS_RADAR_FILTRACIONES].fillna("").astype(str)
             except Exception as e_gs:
                 print(f"⚠️ Aviso cargando estado inicial desde Google Sheets: {e_gs}")
 
-    return df_viejo, df_evos_viejo, df_cartera, df_alertas, historial_precios
+    return df_viejo, df_evos_viejo, df_cartera, df_alertas, historial_precios, df_filtraciones
 
 def formatear_dashboard_financiero_excel(ruta_excel):
     try:
@@ -2913,9 +3637,11 @@ def formatear_dashboard_financiero_excel(ruta_excel):
 
 def ejecutar_ciclo_radar(modo_elegido, ocultar_navegador=False):
     inicio_tiempo = time.time()
-    df_viejo, df_evos_viejo, df_cartera, df_alertas, historial_precios = cargar_estado_excel()
+    df_viejo, df_evos_viejo, df_cartera, df_alertas, historial_precios, df_filtraciones = cargar_estado_excel()
     stats_historicas = calcular_estadisticas_historicas(df_viejo)
-    df_cartera, df_alertas, _ = procesar_mensajes_telegram(df_cartera, df_viejo, df_evos_viejo, df_alertas)
+    df_cartera, df_alertas, df_filtraciones, _ = procesar_mensajes_telegram(
+        df_cartera, df_viejo, df_evos_viejo, df_alertas, df_filtraciones=df_filtraciones
+    )
 
     datos_finales = []
     fecha_actual = ahora_arg().strftime("%Y-%m-%d %H:%M")
@@ -2962,6 +3688,22 @@ def ejecutar_ciclo_radar(modo_elegido, ocultar_navegador=False):
     evos_txt, df_evos = detectar_evoluciones(datos_finales)
     domino_txt, df_domino = detectar_links_domino(datos_finales, df_evos)
 
+    # Módulo independiente de Inteligencia de Filtraciones en X (nunca bloquea el ciclo principal FUT.GG)
+    try:
+        tuits_x_crudos = obtener_filtraciones_x(max_por_cuenta=5)
+        if tuits_x_crudos:
+            leaks_detectadas = analizar_filtraciones_con_ia(tuits_x_crudos, df_fodder_actual=df_fodder)
+            df_filtraciones, leaks_nuevas = fusionar_filtraciones_nuevas(df_filtraciones, leaks_detectadas)
+            if leaks_nuevas:
+                print(f"🚨 [Radar X] {len(leaks_nuevas)} nueva(s) filtración(es) agregada(s) a Radar_Filtraciones.")
+                notificar_filtraciones_alto_impacto(leaks_nuevas)
+            else:
+                print("ℹ️ [Radar X] Sin filtraciones nuevas tras deduplicar contra Radar_Filtraciones.")
+        else:
+            print("ℹ️ [Radar X] Sin novedades o tuits accesibles en este ciclo.")
+    except Exception as e_x_ciclo:
+        print(f"⚠️ [Radar X] Error no bloqueante en módulo de filtraciones X: {e_x_ciclo}")
+
     dashboard_tecnico = (
         f"🖥️ *DASHBOARD MASIVO FC27 (BASE EXCLUSIVA FUT.GG — HASTA {MAX_JUGADORES:,} CARTAS)*\n"
         f"🕒 `{fecha_actual}` | 📦 *Padrón:* `{len(datos_finales):,} cartas`\n\n"
@@ -2986,9 +3728,19 @@ def ejecutar_ciclo_radar(modo_elegido, ocultar_navegador=False):
     resumen_csv = df_para_ia[cols_ia].to_string(index=False)
     dia_hoy = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"][ahora_arg().weekday()]
 
+    resumen_leaks_ia = "Sin filtraciones recientes registradas."
+    if df_filtraciones is not None and not df_filtraciones.empty:
+        ult_leaks = df_filtraciones.tail(6).iloc[::-1]
+        resumen_leaks_ia = "\n".join(
+            f"- [{r.get('Categoria', '')} | {r.get('Impacto_Mercado', '')} | {r.get('Nivel_Confianza', '')}] {r.get('Filtrador', '')}: {r.get('Titular', '')} (Afecta: {r.get('Cartas_O_Medias_Afectadas', '')})"
+            for _, r in ult_leaks.iterrows()
+        )
+
     prompt_estrategico = f"""
     Actuá como Trader Profesional de FC 27 operando con BASE EXCLUSIVA FUT.GG ({len(df_nuevo_act):,} cartas con precio activo).
     Hoy es {dia_hoy}. Tax: 5%.
+    Filtraciones recientes de X (Radar Leaks):
+    {resumen_leaks_ia}
     Datos:
     {resumen_csv}
     Redactá sin tablas '|':
@@ -3053,6 +3805,8 @@ def ejecutar_ciclo_radar(modo_elegido, ocultar_navegador=False):
             df_totw_excel.to_excel(writer, index=False, sheet_name="Radar_TOTW")
             if not df_domino.empty:
                 df_domino.to_excel(writer, index=False, sheet_name="Radar_Links_Domino")
+            df_filt_excel = df_filtraciones if (df_filtraciones is not None and not df_filtraciones.empty) else pd.DataFrame(columns=COLUMNAS_RADAR_FILTRACIONES)
+            df_filt_excel.to_excel(writer, index=False, sheet_name="Radar_Filtraciones")
             if not df_clubes_cloud_prev.empty:
                 df_clubes_cloud_prev.to_excel(writer, index=False, sheet_name="Clubes_Cloud")
         formatear_dashboard_financiero_excel(archivo_excel)
@@ -3062,7 +3816,7 @@ def ejecutar_ciclo_radar(modo_elegido, ocultar_navegador=False):
     sincronizar_todo_a_google_sheets(
         df_final, fecha_actual, texto_limpio, oraculo_txt,
         df_cartera, df_alertas, df_pnl_excel, df_fodder,
-        df_evos, df_totw, df_domino
+        df_evos, df_totw, df_domino, df_filtraciones=df_filtraciones
     )
     print(f"🏁 ¡Proceso Masivo FUT.GG ({len(datos_finales):,} cartas) completado en {round(time.time() - inicio_tiempo, 1)} segundos!")
 

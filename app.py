@@ -62,6 +62,11 @@ ARCHIVO_IA_LOCAL = "ia_cloud_sync.csv"
 ARCHIVO_SALDOS_LOCAL = "saldos_cloud_sync.json"
 ARCHIVO_CRED = "credenciales_google.json"
 NOMBRE_SHEET = "Base_Datos_FC27"
+COLUMNAS_RADAR_FILTRACIONES = [
+    "Fecha", "Filtrador", "Categoria", "Titular",
+    "Cartas_O_Medias_Afectadas", "Impacto_Mercado",
+    "Accion_Sugerida", "Nivel_Confianza", "Enlace"
+]
 
 st.markdown("""
 <style>
@@ -782,6 +787,150 @@ st.markdown("""
         line-height: 1.65;
         color: #e2e8f0;
     }
+
+    /* Radar de Filtraciones X (Pestaña 4) */
+    .leak-radar-header {
+        background: rgba(17, 24, 39, 0.74);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-left: 3px solid #ef4444;
+        border-radius: 14px;
+        padding: 14px 18px;
+        margin: 22px 0 12px 0;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 10px;
+    }
+    .leak-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+        gap: 14px;
+        margin-top: 8px;
+        margin-bottom: 16px;
+    }
+    .leak-card {
+        background: rgba(17, 24, 39, 0.76);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-left: 3px solid #64748b;
+        border-radius: 14px;
+        padding: 14px 16px;
+        box-shadow: 0 8px 22px rgba(0, 0, 0, 0.30);
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        transition: transform 0.2s ease, border-color 0.2s ease;
+    }
+    .leak-card:hover {
+        transform: translateY(-2px);
+        border-color: rgba(255, 255, 255, 0.16);
+    }
+    .leak-card-alcista { border-left-color: #10b981; }
+    .leak-card-bajista { border-left-color: #ef4444; }
+    .leak-card-neutro  { border-left-color: #f59e0b; }
+    .leak-card-top {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+    }
+    .leak-badges {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+    }
+    .leak-badge {
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 0.70rem;
+        font-weight: 800;
+        padding: 3px 9px;
+        border-radius: 999px;
+        letter-spacing: 0.03em;
+        text-transform: uppercase;
+    }
+    .leak-badge-alcista {
+        background: rgba(16, 185, 129, 0.16);
+        color: #34d399;
+        border: 1px solid rgba(16, 185, 129, 0.38);
+    }
+    .leak-badge-bajista {
+        background: rgba(239, 68, 68, 0.16);
+        color: #f87171;
+        border: 1px solid rgba(239, 68, 68, 0.38);
+    }
+    .leak-badge-neutro {
+        background: rgba(245, 158, 11, 0.15);
+        color: #fbbf24;
+        border: 1px solid rgba(245, 158, 11, 0.35);
+    }
+    .leak-cat-pill {
+        font-size: 0.70rem;
+        font-weight: 700;
+        padding: 3px 8px;
+        border-radius: 999px;
+        background: rgba(56, 189, 248, 0.13);
+        color: #7dd3fc;
+        border: 1px solid rgba(56, 189, 248, 0.28);
+    }
+    .leak-conf-alto {
+        font-size: 0.68rem;
+        font-weight: 700;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: rgba(168, 85, 247, 0.16);
+        color: #d8b4fe;
+        border: 1px solid rgba(168, 85, 247, 0.32);
+    }
+    .leak-conf-medio {
+        font-size: 0.68rem;
+        font-weight: 600;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: rgba(148, 163, 184, 0.12);
+        color: #cbd5e1;
+        border: 1px solid rgba(148, 163, 184, 0.24);
+    }
+    .leak-meta {
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 0.72rem;
+        color: #94a3b8;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+    }
+    .leak-title {
+        font-size: 0.92rem;
+        font-weight: 700;
+        color: #f8fafc;
+        line-height: 1.4;
+    }
+    .leak-affected {
+        font-size: 0.80rem;
+        color: #cbd5e1;
+        background: rgba(15, 23, 42, 0.75);
+        border: 1px solid rgba(255, 255, 255, 0.06);
+        border-radius: 8px;
+        padding: 6px 10px;
+    }
+    .leak-action {
+        font-size: 0.82rem;
+        color: #e2e8f0;
+        line-height: 1.48;
+    }
+    .leak-link {
+        color: #38bdf8 !important;
+        text-decoration: none;
+        font-weight: 700;
+        font-size: 0.74rem;
+    }
+    .leak-link:hover { text-decoration: underline; }
 
     /* Podio Ranking de Clubes (Pestaña 5) */
     .podium-card {
@@ -2181,7 +2330,32 @@ def extraer_compras_desde_imagen(imagen_bytes, api_key_usar=None):
     compras = _parsear_json_compras_vision(texto_resp)
     return compras, modelo_usado, ""
 
-def generar_reporte_estrategico_vivo(df_corte, filas_cartera, presupuesto, roi_pct, lazy_pct, plataforma, enfoque, top_n, api_key_usar):
+def _formatear_resumen_filtraciones_prompt(df_filtraciones, max_items=8):
+    if df_filtraciones is None or getattr(df_filtraciones, "empty", True):
+        return "Sin filtraciones recientes registradas en Radar_Filtraciones."
+    try:
+        df_tmp = df_filtraciones.dropna(how="all").copy()
+        if "Titular" not in df_tmp.columns:
+            return "Sin filtraciones recientes registradas en Radar_Filtraciones."
+        df_tmp = df_tmp[df_tmp["Titular"].astype(str).str.strip() != ""]
+        if df_tmp.empty:
+            return "Sin filtraciones recientes registradas en Radar_Filtraciones."
+        lineas = []
+        for _, r in df_tmp.tail(max_items).iloc[::-1].iterrows():
+            cat = str(r.get("Categoria", "Mercado")).strip()
+            imp = str(r.get("Impacto_Mercado", "Neutro")).strip()
+            conf = str(r.get("Nivel_Confianza", "Medio")).strip()
+            filt = str(r.get("Filtrador", "@X")).strip()
+            fecha = str(r.get("Fecha", "")).strip()
+            tit = str(r.get("Titular", "")).strip()
+            afec = str(r.get("Cartas_O_Medias_Afectadas", "")).strip()
+            acc = str(r.get("Accion_Sugerida", "")).strip()
+            lineas.append(f"- [{fecha} | {cat} | {imp} | Conf:{conf}] {filt}: {tit} | Afecta: {afec} | Sugerencia: {acc}")
+        return "\n".join(lineas) if lineas else "Sin filtraciones recientes registradas en Radar_Filtraciones."
+    except Exception:
+        return "Sin filtraciones recientes registradas en Radar_Filtraciones."
+
+def generar_reporte_estrategico_vivo(df_corte, filas_cartera, presupuesto, roi_pct, lazy_pct, plataforma, enfoque, top_n, api_key_usar, df_filtraciones=None):
     dias = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
     ahora = ahora_arg()
     dia_hoy = dias[ahora.weekday()]
@@ -2207,11 +2381,16 @@ def generar_reporte_estrategico_vivo(df_corte, filas_cartera, presupuesto, roi_p
         ]
         cartera_txt = "\n".join(lineas_c)
 
+    leaks_txt = _formatear_resumen_filtraciones_prompt(df_filtraciones, max_items=8)
+
     prompt = f"""
     Actuá como Trader Cuantitativo Principal de EA Sports FC 27 para la plataforma {plataforma} (Base Exclusiva FUT.GG, hasta 10,000 cartas).
     Momento del análisis: {dia_hoy} {hora_str} hs (ARG).
     Parámetros del usuario: Presupuesto Tope: {presupuesto:,} monedas | Objetivo Puja: +{roi_pct}% ROI | Recargo Lazy Buyer: +{lazy_pct}% | Tax EA: 5%.
     ENFOQUE SOLICITADO POR EL USUARIO: {enfoque}.
+
+    FILTRACIONES RECIENTES DE X (RADAR DE LEAKS EN TIEMPO REAL):
+    {leaks_txt}
 
     CARTERA ACTIVA ACTUAL DEL USUARIO:
     {cartera_txt}
@@ -2220,9 +2399,9 @@ def generar_reporte_estrategico_vivo(df_corte, filas_cartera, presupuesto, roi_p
     {tabla_txt}
 
     Redactá un REPORTE ESTRATÉGICO EN VIVO claro, directo y accionable (usando viñetas, sin usar tablas con '|'):
-    1. 🎯 TOP {top_n} OPORTUNIDADES DE COMPRA AHORA ({enfoque}): Indicá Nombre, Precio Actual en FUT.GG, hasta cuánto PUJAR (+{roi_pct}% ROI) y a cuánto listar para LAZY BUYERS (+{lazy_pct}%).
+    1. 🎯 TOP {top_n} OPORTUNIDADES DE COMPRA AHORA ({enfoque}): Indicá Nombre, Precio Actual en FUT.GG, hasta cuánto PUJAR (+{roi_pct}% ROI) y a cuánto listar para LAZY BUYERS (+{lazy_pct}%), integrando el impacto de las filtraciones recientes de X si aplican.
     2. 💼 DIAGNÓSTICO DE TU CARTERA ACTIVA: Qué hacer hoy con cada una de las cartas que el usuario tiene en su cartera (o cómo asignar su liquidez si no tiene cartas).
-    3. 🧭 PLAN DE ACCIÓN PARA HOY ({dia_hoy}): Recomendación según la fase actual del ciclo semanal de Rivals / FUT Champions.
+    3. 🧭 PLAN DE ACCIÓN PARA HOY ({dia_hoy}): Recomendación según las filtraciones de X detectadas y la fase actual del ciclo semanal de Rivals / FUT Champions.
     """
 
     texto_ia, modelo_usado = llamar_ia_en_vivo(prompt, api_key_usar)
@@ -2253,7 +2432,7 @@ def generar_reporte_estrategico_vivo(df_corte, filas_cartera, presupuesto, roi_p
 
     return "\n".join(lineas_fb)
 
-def generar_oraculo_contenido_vivo(df_corte, df_fodder, df_totw, hora_drop_txt, plataforma, api_key_usar):
+def generar_oraculo_contenido_vivo(df_corte, df_fodder, df_totw, hora_drop_txt, plataforma, api_key_usar, df_filtraciones=None):
     dias = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
     ahora = ahora_arg()
     dia_hoy = dias[ahora.weekday()]
@@ -2274,15 +2453,19 @@ def generar_oraculo_contenido_vivo(df_corte, df_fodder, df_totw, hora_drop_txt, 
             if med in pisos_ora:
                 fodder_lista.append(f"Media {med}: {refs_ora.get(med, f'{pisos_ora[med]:,} mnds')} [FUT.GG]")
 
+    leaks_ora_txt = _formatear_resumen_filtraciones_prompt(df_filtraciones, max_items=6)
+
     prompt = f"""
     Actuá como el Oráculo de Contenido, SBCs y Filtraciones (Leaks) de EA Sports FC 27 ({plataforma} · Base Exclusiva FUT.GG).
     Hoy es {dia_hoy}, hora actual: {hora_str} hs (ARG). Horario del Drop diario para el usuario: {hora_drop_txt}.
     Pauta de contenido de EA para {dia_hoy}: {pauta_dia}
+    Filtraciones recientes detectadas en X (Radar de Leaks):
+    {leaks_ora_txt}
     Cartas con mayor presión compradora en vivo hoy: {', '.join(subidas) if subidas else 'Mercado estable sin picos abruptos'}
     Precios piso reales de Medias (Fodder SBC) ahora mismo: {', '.join(fodder_lista) if fodder_lista else 'Sin muestra de fodder'}
 
     Redactá un DICTAMEN DEL ORÁCULO DE CONTENIDO dinámico y directo (sin tablas '|'):
-    1. 🔮 PREDICCIÓN DEL DROP DE HOY ({dia_hoy} - {hora_drop_txt}): Qué SBCs, Mejoras o Evoluciones lanza EA hoy y qué medias o requisitos van a volar.
+    1. 🔮 PREDICCIÓN DEL DROP DE HOY ({dia_hoy} - {hora_drop_txt}): Qué SBCs, Mejoras o Evoluciones lanza EA hoy (cruzando las filtraciones de X) y qué medias o requisitos van a volar.
     2. 🛒 LAS 3 COMPRAS ANTICIPADAS DEL ORÁCULO: Indicá qué 3 medias, TOTW o cartas puntuales de la lista conviene acumular AHORA MISMO y a qué precio máximo.
     3. ⏰ TIMING DE ENTRADA Y SALIDA HOY: A qué hora exacta comprar en pánico y a qué hora vender en el pico de hype.
     """
@@ -2533,13 +2716,26 @@ def sanear_dataframe_mercado(df_raw):
 
     return df
 
+def _normalizar_df_filtraciones(df_raw):
+    if df_raw is None or getattr(df_raw, "empty", True):
+        return pd.DataFrame(columns=COLUMNAS_RADAR_FILTRACIONES)
+    df_out = df_raw.copy()
+    if "Titular" not in df_out.columns:
+        return pd.DataFrame(columns=COLUMNAS_RADAR_FILTRACIONES)
+    for col in COLUMNAS_RADAR_FILTRACIONES:
+        if col not in df_out.columns:
+            df_out[col] = ""
+    df_out = df_out[COLUMNAS_RADAR_FILTRACIONES].fillna("").astype(str)
+    df_out = df_out[df_out["Titular"].str.strip() != ""].reset_index(drop=True)
+    return df_out
+
 @st.cache_data(ttl=30)
 def cargar_por_id_publico(sheet_id, sync_nonce=0):
     hojas = {}
     nombres_hojas = [
         "Historial_Tendencias", "Mi_Cartera", "Recomendacion_IA",
         "Dashboard_Financiero", "Radar_Evos", "Radar_Links_Domino",
-        "Mis_Alertas", "Clubes_Cloud"
+        "Radar_Filtraciones", "Mis_Alertas", "Clubes_Cloud"
     ]
     df_base_comparacion = None
 
@@ -2557,17 +2753,104 @@ def cargar_por_id_publico(sheet_id, sync_nonce=0):
                     and list(df_h.columns) == list(df_base_comparacion.columns)
                     and len(df_h) == len(df_base_comparacion)
                 ):
-                    hojas[h] = pd.DataFrame()
+                    hojas[h] = pd.DataFrame(columns=COLUMNAS_RADAR_FILTRACIONES) if h == "Radar_Filtraciones" else pd.DataFrame()
                 elif h == "Clubes_Cloud":
                     hojas[h] = df_h
+                elif h == "Radar_Filtraciones":
+                    hojas[h] = _normalizar_df_filtraciones(df_h)
                 else:
                     hojas[h] = convertir_columnas_numericas(df_h)
         except Exception:
-            hojas[h] = pd.DataFrame()
+            hojas[h] = pd.DataFrame(columns=COLUMNAS_RADAR_FILTRACIONES) if h == "Radar_Filtraciones" else pd.DataFrame()
 
     if not hojas.get("Historial_Tendencias", pd.DataFrame()).empty:
         return hojas, "OK"
     return {}, "No se pudo leer 'Historial_Tendencias'. Verificá que en 'Compartir' diga 'Cualquier persona con el vínculo'."
+
+def cargar_datos(sheet_id, sync_nonce=0):
+    """Carga todas las hojas (incluyendo Radar_Filtraciones) desde Google Sheets y/o Excel Local con fallback seguro."""
+    datos = {}
+    msg_error = ""
+    estado_conexion = "⚠️ Sin conexión a datos"
+    fuente_datos_activa = "⚠️ Sin fuente"
+
+    if sheet_id:
+        datos, msg_error = cargar_por_id_publico(sheet_id, sync_nonce=sync_nonce)
+        if msg_error == "OK":
+            estado_conexion = "☁️ Conectado a Google Sheets (Nube 24/7)"
+            fuente_datos_activa = "☁️ Google Sheets"
+
+    if os.path.exists(ARCHIVO_EXCEL):
+        try:
+            df_hist_excel = sanear_dataframe_mercado(pd.read_excel(ARCHIVO_EXCEL, sheet_name="Historial_Tendencias"))
+            tiene_padron_valido = (
+                not df_hist_excel.empty
+                and "Precio_Actual" in df_hist_excel.columns
+                and (df_hist_excel["Precio_Actual"].apply(num_seguro) > 0).sum() >= 50
+            )
+            dt_excel = pd.to_datetime(df_hist_excel["Fecha"], errors="coerce").max() if (tiene_padron_valido and "Fecha" in df_hist_excel.columns) else pd.NaT
+            df_sh_tmp = datos.get("Historial_Tendencias", pd.DataFrame()) if datos else pd.DataFrame()
+            dt_sheet = pd.to_datetime(df_sh_tmp["Fecha"], errors="coerce").max() if (not df_sh_tmp.empty and "Fecha" in df_sh_tmp.columns) else pd.NaT
+            # Solo reemplazar Google Sheets por Excel Local si Sheets no cargó o si Excel es estrictamente más reciente
+            excel_mas_reciente = (not datos) or pd.isna(dt_sheet) or (pd.notna(dt_excel) and dt_excel > dt_sheet)
+
+            if tiene_padron_valido and excel_mas_reciente:
+                cartera_respaldo = datos.get("Mi_Cartera", pd.DataFrame()) if datos else pd.DataFrame()
+                alertas_respaldo = datos.get("Mis_Alertas", pd.DataFrame()) if datos else pd.DataFrame()
+                clubes_cloud_resp = datos.get("Clubes_Cloud", pd.DataFrame()) if datos else pd.DataFrame()
+                filtraciones_resp = datos.get("Radar_Filtraciones", pd.DataFrame()) if datos else pd.DataFrame()
+                datos["Historial_Tendencias"] = df_hist_excel
+                for h in [
+                    "Recomendacion_IA", "Dashboard_Financiero",
+                    "Radar_Evos", "Radar_Links_Domino"
+                ]:
+                    try:
+                        datos[h] = convertir_columnas_numericas(pd.read_excel(ARCHIVO_EXCEL, sheet_name=h))
+                    except Exception:
+                        if h not in datos:
+                            datos[h] = pd.DataFrame()
+                try:
+                    df_filt_ex = _normalizar_df_filtraciones(pd.read_excel(ARCHIVO_EXCEL, sheet_name="Radar_Filtraciones"))
+                    datos["Radar_Filtraciones"] = df_filt_ex if not df_filt_ex.empty else _normalizar_df_filtraciones(filtraciones_resp)
+                except Exception:
+                    datos["Radar_Filtraciones"] = _normalizar_df_filtraciones(filtraciones_resp)
+                if not clubes_cloud_resp.empty:
+                    datos["Clubes_Cloud"] = clubes_cloud_resp
+                else:
+                    try:
+                        datos["Clubes_Cloud"] = pd.read_excel(ARCHIVO_EXCEL, sheet_name="Clubes_Cloud")
+                    except Exception:
+                        datos["Clubes_Cloud"] = pd.DataFrame()
+                if not cartera_respaldo.empty:
+                    datos["Mi_Cartera"] = cartera_respaldo
+                elif "Mi_Cartera" not in datos or datos["Mi_Cartera"].empty:
+                    try:
+                        datos["Mi_Cartera"] = convertir_columnas_numericas(pd.read_excel(ARCHIVO_EXCEL, sheet_name="Mi_Cartera"))
+                    except Exception:
+                        datos["Mi_Cartera"] = pd.DataFrame()
+                if not alertas_respaldo.empty:
+                    datos["Mis_Alertas"] = alertas_respaldo
+                elif "Mis_Alertas" not in datos or datos["Mis_Alertas"].empty:
+                    try:
+                        datos["Mis_Alertas"] = convertir_columnas_numericas(pd.read_excel(ARCHIVO_EXCEL, sheet_name="Mis_Alertas"))
+                    except Exception:
+                        datos["Mis_Alertas"] = pd.DataFrame()
+                fuente_datos_activa = "📂 Excel Local"
+                estado_conexion = "📂 Leyendo desde Excel Local (Lista_Jugadores_FC27.xlsx)"
+            elif datos and ("Radar_Filtraciones" not in datos or datos["Radar_Filtraciones"].empty):
+                try:
+                    datos["Radar_Filtraciones"] = _normalizar_df_filtraciones(pd.read_excel(ARCHIVO_EXCEL, sheet_name="Radar_Filtraciones"))
+                except Exception:
+                    datos["Radar_Filtraciones"] = pd.DataFrame(columns=COLUMNAS_RADAR_FILTRACIONES)
+        except Exception:
+            pass
+
+    if "Radar_Filtraciones" not in datos or datos["Radar_Filtraciones"] is None:
+        datos["Radar_Filtraciones"] = pd.DataFrame(columns=COLUMNAS_RADAR_FILTRACIONES)
+    else:
+        datos["Radar_Filtraciones"] = _normalizar_df_filtraciones(datos["Radar_Filtraciones"])
+
+    return datos, msg_error, estado_conexion, fuente_datos_activa
 
 def guardar_hoja_sincronizada(df_guardar, nombre_hoja, es_admin=False, slug_club=None):
     if slug_club and not es_admin:
@@ -2632,70 +2915,9 @@ try:
     if "sync_nonce" not in st.session_state:
         st.session_state["sync_nonce"] = 0
 
-    datos = {}
-    msg_error = ""
-    estado_conexion = "⚠️ Sin conexión a datos"
-    fuente_datos_activa = "⚠️ Sin fuente"
-
-    if sheet_id:
-        datos, msg_error = cargar_por_id_publico(sheet_id, sync_nonce=st.session_state["sync_nonce"])
-        if msg_error == "OK":
-            estado_conexion = "☁️ Conectado a Google Sheets (Nube 24/7)"
-            fuente_datos_activa = "☁️ Google Sheets"
-
-    if os.path.exists(ARCHIVO_EXCEL):
-        try:
-            df_hist_excel = sanear_dataframe_mercado(pd.read_excel(ARCHIVO_EXCEL, sheet_name="Historial_Tendencias"))
-            tiene_padron_valido = (
-                not df_hist_excel.empty
-                and "Precio_Actual" in df_hist_excel.columns
-                and (df_hist_excel["Precio_Actual"].apply(num_seguro) > 0).sum() >= 50
-            )
-            dt_excel = pd.to_datetime(df_hist_excel["Fecha"], errors="coerce").max() if (tiene_padron_valido and "Fecha" in df_hist_excel.columns) else pd.NaT
-            df_sh_tmp = datos.get("Historial_Tendencias", pd.DataFrame()) if datos else pd.DataFrame()
-            dt_sheet = pd.to_datetime(df_sh_tmp["Fecha"], errors="coerce").max() if (not df_sh_tmp.empty and "Fecha" in df_sh_tmp.columns) else pd.NaT
-            # Solo reemplazar Google Sheets por Excel Local si Sheets no cargó o si Excel es estrictamente más reciente
-            excel_mas_reciente = (not datos) or pd.isna(dt_sheet) or (pd.notna(dt_excel) and dt_excel > dt_sheet)
-
-            if tiene_padron_valido and excel_mas_reciente:
-                cartera_respaldo = datos.get("Mi_Cartera", pd.DataFrame()) if datos else pd.DataFrame()
-                alertas_respaldo = datos.get("Mis_Alertas", pd.DataFrame()) if datos else pd.DataFrame()
-                clubes_cloud_resp = datos.get("Clubes_Cloud", pd.DataFrame()) if datos else pd.DataFrame()
-                datos["Historial_Tendencias"] = df_hist_excel
-                for h in [
-                    "Recomendacion_IA", "Dashboard_Financiero",
-                    "Radar_Evos", "Radar_Links_Domino"
-                ]:
-                    try:
-                        datos[h] = convertir_columnas_numericas(pd.read_excel(ARCHIVO_EXCEL, sheet_name=h))
-                    except Exception:
-                        if h not in datos:
-                            datos[h] = pd.DataFrame()
-                if not clubes_cloud_resp.empty:
-                    datos["Clubes_Cloud"] = clubes_cloud_resp
-                else:
-                    try:
-                        datos["Clubes_Cloud"] = pd.read_excel(ARCHIVO_EXCEL, sheet_name="Clubes_Cloud")
-                    except Exception:
-                        datos["Clubes_Cloud"] = pd.DataFrame()
-                if not cartera_respaldo.empty:
-                    datos["Mi_Cartera"] = cartera_respaldo
-                elif "Mi_Cartera" not in datos or datos["Mi_Cartera"].empty:
-                    try:
-                        datos["Mi_Cartera"] = convertir_columnas_numericas(pd.read_excel(ARCHIVO_EXCEL, sheet_name="Mi_Cartera"))
-                    except Exception:
-                        datos["Mi_Cartera"] = pd.DataFrame()
-                if not alertas_respaldo.empty:
-                    datos["Mis_Alertas"] = alertas_respaldo
-                elif "Mis_Alertas" not in datos or datos["Mis_Alertas"].empty:
-                    try:
-                        datos["Mis_Alertas"] = convertir_columnas_numericas(pd.read_excel(ARCHIVO_EXCEL, sheet_name="Mis_Alertas"))
-                    except Exception:
-                        datos["Mis_Alertas"] = pd.DataFrame()
-                fuente_datos_activa = "📂 Excel Local"
-                estado_conexion = "📂 Leyendo desde Excel Local (Lista_Jugadores_FC27.xlsx)"
-        except Exception:
-            pass
+    datos, msg_error, estado_conexion, fuente_datos_activa = cargar_datos(
+        sheet_id, sync_nonce=st.session_state["sync_nonce"]
+    )
 
     if datos and "Clubes_Cloud" in datos and not datos["Clubes_Cloud"].empty:
         hidratar_clubes_desde_cloud(datos["Clubes_Cloud"])
@@ -4705,9 +4927,10 @@ try:
     # ==========================================
     with tab4:
         st.subheader("🧠 Centro de Inteligencia Artificial & Oráculo En Vivo (Bajo Demanda)")
-        st.caption("Cada vez que toques un botón, la IA analizará en tiempo real el padrón actual de cartas, tu presupuesto, tus reglas de Puja/Lazy y tu cartera activa.")
+        st.caption("Cada vez que toques un botón, la IA analizará en tiempo real el padrón actual de cartas, filtraciones recientes de X, tu presupuesto, tus reglas de Puja/Lazy y tu cartera activa.")
 
         df_ia_base = datos.get("Recomendacion_IA", pd.DataFrame())
+        df_filtraciones_tab4 = _normalizar_df_filtraciones(datos.get("Radar_Filtraciones", pd.DataFrame()))
         rep_guardado = str(df_ia_base["Reporte"].dropna().iloc[-1]) if not df_ia_base.empty and "Reporte" in df_ia_base.columns and not df_ia_base["Reporte"].dropna().empty else "Tocá el botón '🤖 Generar Nuevo Reporte IA Ahora' para analizar el mercado en vivo."
         ora_guardado = str(df_ia_base["Oraculo"].dropna().iloc[-1]) if not df_ia_base.empty and "Oraculo" in df_ia_base.columns and not df_ia_base["Oraculo"].dropna().empty else "Tocá el botón '🔮 Tirar Nuevo Oráculo Ahora' para predecir el contenido del día."
 
@@ -4738,7 +4961,7 @@ try:
             btn_nuevo_ora = st.button(f"🔮 Tirar Nuevo Oráculo ({hora_drop_txt})", use_container_width=True)
 
         if btn_nuevo_rep:
-            with st.spinner("🧠 Analizando las cartas del padrón y tu cartera con Gemini AI en tiempo real..."):
+            with st.spinner("🧠 Analizando las cartas del padrón, filtraciones de X y tu cartera con Gemini AI en tiempo real..."):
                 nuevo_rep_txt = generar_reporte_estrategico_vivo(
                     df_ult_corte,
                     filas_cartera_viva,
@@ -4748,7 +4971,8 @@ try:
                     etiqueta_plat,
                     enfoque_ia,
                     int(top_n_ia),
-                    api_key_custom
+                    api_key_custom,
+                    df_filtraciones=df_filtraciones_tab4
                 )
                 st.session_state["reporte_ia_vivo"] = nuevo_rep_txt
                 if es_admin:
@@ -4761,14 +4985,15 @@ try:
                 st.success("✅ ¡Nuevo Reporte Estratégico generado en vivo!")
 
         if btn_nuevo_ora:
-            with st.spinner("🔮 Consultando al Oráculo de Contenido con los pisos de Fodder y tendencias de hoy..."):
+            with st.spinner("🔮 Consultando al Oráculo de Contenido con filtraciones de X, pisos de Fodder y tendencias de hoy..."):
                 nuevo_ora_txt = generar_oraculo_contenido_vivo(
                     df_ult_corte,
                     df_fodder_vivo,
                     df_totw_vivo,
                     hora_drop_txt,
                     etiqueta_plat,
-                    api_key_custom
+                    api_key_custom,
+                    df_filtraciones=df_filtraciones_tab4
                 )
                 st.session_state["oraculo_ia_vivo"] = nuevo_ora_txt
                 if es_admin:
@@ -4804,16 +5029,119 @@ try:
             </div>
             """, unsafe_allow_html=True)
 
+        # RADAR DE FILTRACIONES X (TIEMPO REAL)
+        n_leaks_tot = len(df_filtraciones_tab4)
+        st.markdown(f"""
+        <div class="leak-radar-header">
+            <div>
+                <div class="chat-section-title">🚨 Radar de Filtraciones X (Tiempo Real)</div>
+                <div class="chat-section-sub">Inteligencia automática de filtradores en X procesada con Gemini Flash + cargas manuales vía Telegram (<code>Leak: ...</code> o captura de pantalla).</div>
+            </div>
+            <span class="ia-live-chip" style="background:rgba(239,68,68,0.14);color:#f87171;border-color:rgba(239,68,68,0.34);">{n_leaks_tot} FILTRACIONES</span>
+        </div>
+        """, unsafe_allow_html=True)
+
+        if not df_filtraciones_tab4.empty:
+            c_lf1, c_lf2, c_lf3 = st.columns([1.2, 1.2, 1])
+            with c_lf1:
+                cat_leak_sel = st.selectbox(
+                    "🏷️ Categoría Leak:",
+                    ["Todas", "SBC", "Evolucion", "Promo", "Sobre", "Mercado"],
+                    key="filtro_cat_leak_x"
+                )
+            with c_lf2:
+                imp_leak_sel = st.selectbox(
+                    "📊 Impacto de Mercado:",
+                    ["Todos", "Alcista", "Bajista", "Neutro"],
+                    key="filtro_imp_leak_x"
+                )
+            with c_lf3:
+                lim_leaks_sel = st.selectbox(
+                    "🔢 Mostrar últimas:",
+                    [6, 12, 24, 50],
+                    index=1,
+                    key="filtro_lim_leak_x"
+                )
+
+            df_leaks_vis = df_filtraciones_tab4.iloc[::-1].copy()
+            if cat_leak_sel != "Todas":
+                df_leaks_vis = df_leaks_vis[df_leaks_vis["Categoria"].astype(str).str.strip().str.lower() == cat_leak_sel.lower()]
+            if imp_leak_sel != "Todos":
+                df_leaks_vis = df_leaks_vis[df_leaks_vis["Impacto_Mercado"].astype(str).str.strip().str.lower() == imp_leak_sel.lower()]
+            df_leaks_vis = df_leaks_vis.head(int(lim_leaks_sel))
+
+            if not df_leaks_vis.empty:
+                tarjetas_html = []
+                for _, lk in df_leaks_vis.iterrows():
+                    imp_val = str(lk.get("Impacto_Mercado", "Neutro")).strip()
+                    imp_low = imp_val.lower()
+                    if "alcista" in imp_low:
+                        cls_card = "leak-card-alcista"
+                        cls_badge = "leak-badge-alcista"
+                        lbl_imp = "▲ Alcista"
+                    elif "bajista" in imp_low:
+                        cls_card = "leak-card-bajista"
+                        cls_badge = "leak-badge-bajista"
+                        lbl_imp = "▼ Bajista"
+                    else:
+                        cls_card = "leak-card-neutro"
+                        cls_badge = "leak-badge-neutro"
+                        lbl_imp = "● Neutro"
+
+                    conf_val = str(lk.get("Nivel_Confianza", "Medio")).strip()
+                    cls_conf = "leak-conf-alto" if conf_val.lower() == "alto" else "leak-conf-medio"
+                    cat_val = html_lib.escape(str(lk.get("Categoria", "Mercado")).strip() or "Mercado")
+                    filt_val = html_lib.escape(str(lk.get("Filtrador", "@X")).strip() or "@X")
+                    fecha_val = html_lib.escape(str(lk.get("Fecha", "")).strip())
+                    tit_val = html_lib.escape(str(lk.get("Titular", "")).strip())
+                    afec_val = html_lib.escape(str(lk.get("Cartas_O_Medias_Afectadas", "General")).strip() or "General")
+                    acc_val = html_lib.escape(str(lk.get("Accion_Sugerida", "")).strip())
+                    enlace_val = str(lk.get("Enlace", "")).strip()
+                    link_html = (
+                        f'<a class="leak-link" href="{html_lib.escape(enlace_val, quote=True)}" target="_blank" rel="noopener noreferrer">Ver en X ↗</a>'
+                        if enlace_val.startswith("http")
+                        else ""
+                    )
+
+                    tarjetas_html.append(
+                        f'<div class="leak-card {cls_card}">'
+                        f'<div class="leak-card-top">'
+                        f'<div class="leak-badges">'
+                        f'<span class="leak-badge {cls_badge}">{lbl_imp}</span>'
+                        f'<span class="leak-cat-pill">{cat_val}</span>'
+                        f'<span class="{cls_conf}">Confianza: {html_lib.escape(conf_val)}</span>'
+                        f'</div>'
+                        f'{link_html}'
+                        f'</div>'
+                        f'<div class="leak-title">{tit_val}</div>'
+                        f'<div class="leak-affected">🎯 <strong>Afecta:</strong> {afec_val}</div>'
+                        f'<div class="leak-action">⚡ <strong>Acción:</strong> {acc_val}</div>'
+                        f'<div class="leak-meta"><span>🐦 {filt_val}</span><span>🕒 {fecha_val}</span></div>'
+                        f'</div>'
+                    )
+                st.markdown(f'<div class="leak-grid">{"".join(tarjetas_html)}</div>', unsafe_allow_html=True)
+            else:
+                st.info("Sin filtraciones que coincidan con el filtro seleccionado.")
+        else:
+            st.markdown("""
+            <div class="leak-card leak-card-neutro" style="margin-bottom:14px;">
+                <div class="leak-title">📡 Radar de Filtraciones X listo y a la escucha</div>
+                <div class="leak-action">
+                    Todavía no hay filtraciones registradas en <code>Radar_Filtraciones</code>. Se poblarán automáticamente en el próximo ciclo horario del bot (<code>@FutSheriff</code>, <code>@DonkTrading</code>, <code>@WeaverImpha</code>, <code>@ArcadeFUT</code>, <code>@AsyFutTrader</code>, <code>@LeanDesign_</code>), o podés cargar una al instante enviando <code>Leak: tu texto</code> o reenviando una captura de X al bot de Telegram.
+                </div>
+            </div>
+            """, unsafe_allow_html=True)
+
         # CONSULTOR TÁCTICO INTERACTIVO (PREGUNTAS PERSONALIZADAS A LA IA)
         st.markdown("""
         <div class="chat-section-header">
             <div class="chat-section-title">💬 Consultor Táctico IA Interactivo</div>
-            <div class="chat-section-sub">Hacé preguntas personalizadas sobre el padrón FUT.GG (hasta 10,000 cartas), tu liquidez y tu cartera activa (descontando 5% de EA Tax).</div>
+            <div class="chat-section-sub">Hacé preguntas personalizadas sobre el padrón FUT.GG (hasta 10,000 cartas), filtraciones recientes de X, tu liquidez y tu cartera activa (descontando 5% de EA Tax).</div>
         </div>
         """, unsafe_allow_html=True)
         with st.form("form_chat_ia"):
             pregunta_usuario = st.text_input(
-                "Escribí tu consulta de trading (la IA lee tu padrón y tu cartera actual):",
+                "Escribí tu consulta de trading (la IA lee tu padrón, filtraciones de X y tu cartera actual):",
                 placeholder="Ej: Tengo 100,000 monedas libres, ¿qué 3 cartas del padrón me recomendás pujar hoy y a cuánto las listo?"
             )
             btn_preguntar_ia = st.form_submit_button("🚀 Analizar Consulta con IA")
@@ -4828,11 +5156,14 @@ try:
                     cols_q = [c for c in ["Jugador", "Precio_Actual", "Variacion_Bruta_%", "Senal_Trading", "Puja_Max_10%_ROI", "Precio_Lazy_Sugerido"] if c in df_disp_q.columns]
                     muestra_q = df_disp_q[cols_q].to_string(index=False) if not df_disp_q.empty else "Sin datos activos."
                     cartera_q = ", ".join([f"{c['Cantidad']}x {c['Jugador']} (Costo Unit {c['Costo_Pagado']:,}, Hoy {c['Mercado_Hoy']:,})" for c in filas_cartera_viva]) if filas_cartera_viva else "Sin cartas activas."
+                    leaks_q = _formatear_resumen_filtraciones_prompt(df_filtraciones_tab4, max_items=6)
 
                     prompt_q = f"""
                     Actuá como Asesor Experto de Trading en EA Sports FC 27 ({etiqueta_plat}).
                     Liquidez libre del usuario: {liquidez_disp:,} mnds (Capital inmovilizado: {cap_inmovilizado:,} mnds).
                     Reglas del usuario: Puja +{roi_puja_pct}% ROI, Lazy +{lazy_pct}%, Tax EA 5%.
+                    Filtraciones recientes de X (Radar Leaks):
+                    {leaks_q}
                     Cartera activa del usuario: {cartera_q}
                     Muestra del padrón actual en vivo (solo cartas con precio activo > 0):
                     {muestra_q}
