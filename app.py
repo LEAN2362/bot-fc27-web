@@ -4069,70 +4069,149 @@ try:
                         st.success(f"¡{cant_add_rap}x {nom_add_rap.title()} sumado a tu cartera activa!")
                         st.rerun()
 
-        # MEJORA 2A-VISION: REGISTRAR COMPRAS POR FOTO / CAPTURA CON GEMINI VISION
+        # MEJORA 2A-VISION: REGISTRAR COMPRAS POR FOTO / CAPTURA CON GEMINI VISION (LOTE MÚLTIPLE)
         tiene_preview_foto = bool(st.session_state.get("compras_foto_preview"))
         with st.expander("📸 Registrar Compras por Foto / Captura (IA Vision)", expanded=tiene_preview_foto):
             st.caption(
-                "Subí una captura o foto de tus compras en EA Sports FC 27 (Web App, Companion App o Consola). "
-                "Gemini Vision detectará automáticamente solo las cartas ganadas/compradas, sus cantidades y precios pagados."
+                "Subí una o varias capturas/fotos de tus compras en EA Sports FC 27 (Web App, Companion App o Consola). "
+                "Gemini Vision analizará el lote completo y detectará automáticamente solo las cartas ganadas/compradas, sus cantidades y precios pagados."
             )
             cv_up, cv_btn = st.columns([2.4, 1.1])
             with cv_up:
-                foto_compras = st.file_uploader(
-                    "Imagen de compras (PNG, JPG, JPEG, WEBP)",
+                fotos_subidas_raw = st.file_uploader(
+                    "Imágenes de compras (PNG, JPG, JPEG, WEBP — podés subir varias a la vez)",
                     type=["png", "jpg", "jpeg", "webp"],
+                    accept_multiple_files=True,
                     key="uploader_compras_vision"
                 )
+                fotos_compras = list(fotos_subidas_raw or [])
             with cv_btn:
                 st.markdown("<br>", unsafe_allow_html=True)
                 btn_analizar_foto = st.button(
-                    "🔍 Analizar Foto con IA",
+                    "🔍 Analizar Fotos con IA",
                     use_container_width=True,
-                    disabled=(foto_compras is None),
+                    disabled=(len(fotos_compras) == 0),
                     key="btn_analizar_foto_ia"
                 )
 
-            if foto_compras is not None:
-                if st.checkbox("🖼️ Mostrar miniatura de la imagen cargada", value=False, key="chk_ver_foto_vision"):
-                    st.image(foto_compras, use_container_width=False, width=420)
+            if fotos_compras:
+                lbl_preview_chk = (
+                    f"🖼️ Mostrar miniaturas de las {len(fotos_compras)} imágenes cargadas"
+                    if len(fotos_compras) > 1
+                    else "🖼️ Mostrar miniatura de la imagen cargada"
+                )
+                if st.checkbox(lbl_preview_chk, value=False, key="chk_ver_foto_vision"):
+                    if len(fotos_compras) == 1:
+                        st.image(
+                            fotos_compras[0],
+                            caption=f"#1 · {fotos_compras[0].name}",
+                            use_container_width=False,
+                            width=420
+                        )
+                    else:
+                        n_cols_grid = 4 if len(fotos_compras) >= 4 else 3
+                        for idx_ini in range(0, len(fotos_compras), n_cols_grid):
+                            cols_prev = st.columns(n_cols_grid)
+                            for offset_c, foto_it in enumerate(fotos_compras[idx_ini:idx_ini + n_cols_grid]):
+                                num_cap = idx_ini + offset_c + 1
+                                with cols_prev[offset_c]:
+                                    st.image(
+                                        foto_it,
+                                        caption=f"#{num_cap} · {foto_it.name}",
+                                        use_container_width=True
+                                    )
 
-            if btn_analizar_foto and foto_compras is not None:
-                with st.spinner("🤖 Analizando imagen con Gemini Vision..."):
-                    detectados, mod_vis, err_vis = extraer_compras_desde_imagen(
-                        foto_compras.getvalue(),
-                        api_key_custom
+            if btn_analizar_foto and fotos_compras:
+                total_fotos = len(fotos_compras)
+                barra_prog = st.progress(0, text=f"Analizando captura 1 de {total_fotos}...")
+                lote_unificado = []
+                modelos_usados_lote = []
+                avisos_lote = []
+                errores_lote = []
+
+                for i_cap, foto_it in enumerate(fotos_compras, start=1):
+                    nombre_arch = getattr(foto_it, "name", f"captura_{i_cap}")
+                    barra_prog.progress(
+                        (i_cap - 1) / float(total_fotos),
+                        text=f"Analizando captura {i_cap} de {total_fotos} ({nombre_arch})..."
                     )
-                if err_vis:
-                    st.error(f"❌ {err_vis}")
-                elif not detectados:
-                    st.warning("⚠️ No se detectaron cartas compradas/ganadas con precio válido en la imagen. Probá con una captura más nítida.")
-                else:
-                    st.session_state["compras_foto_preview"] = [
-                        {
-                            "Incluir": True,
-                            "Jugador": str(it["Jugador"]).strip(),
-                            "Cantidad": int(it["Cantidad"]),
-                            "Precio_Pagado": int(it["Precio_Pagado"]),
-                            "Estrategia": it["Estrategia"] if it["Estrategia"] in ESTRATEGIAS_VALIDAS_CARTERA else "Flipping Meta"
-                        }
-                        for it in detectados
-                    ]
-                    st.session_state["compras_foto_modelo"] = mod_vis
+                    try:
+                        detectados, mod_vis, err_vis = extraer_compras_desde_imagen(
+                            foto_it.getvalue(),
+                            api_key_custom
+                        )
+                    except Exception as e_cap:
+                        detectados, mod_vis, err_vis = [], "", str(e_cap)
+
+                    if err_vis:
+                        errores_lote.append(f"Captura #{i_cap} ({nombre_arch}): {err_vis}")
+                    elif not detectados:
+                        avisos_lote.append(f"Captura #{i_cap} ({nombre_arch}): no se detectaron cartas compradas/ganadas con precio válido.")
+                    else:
+                        if mod_vis and mod_vis not in modelos_usados_lote:
+                            modelos_usados_lote.append(mod_vis)
+                        for it in detectados:
+                            lote_unificado.append({
+                                "Incluir": True,
+                                "Captura": f"#{i_cap}",
+                                "Jugador": str(it["Jugador"]).strip(),
+                                "Cantidad": int(it["Cantidad"]),
+                                "Precio_Pagado": int(it["Precio_Pagado"]),
+                                "Estrategia": it["Estrategia"] if it["Estrategia"] in ESTRATEGIAS_VALIDAS_CARTERA else "Flipping Meta"
+                            })
+
+                    barra_prog.progress(
+                        i_cap / float(total_fotos),
+                        text=f"Analizando captura {i_cap} de {total_fotos}..."
+                    )
+
+                barra_prog.empty()
+
+                if lote_unificado:
+                    st.session_state["compras_foto_preview"] = lote_unificado
+                    st.session_state["compras_foto_modelo"] = ", ".join(modelos_usados_lote) if modelos_usados_lote else "Gemini Vision"
+                    st.session_state["compras_foto_total_caps"] = total_fotos
+                    st.session_state["compras_foto_avisos"] = avisos_lote
+                    st.session_state["compras_foto_errores"] = errores_lote
+                    st.session_state["compras_foto_lote_id"] = int(st.session_state.get("compras_foto_lote_id", 0)) + 1
                     st.rerun()
+                else:
+                    st.session_state.pop("compras_foto_preview", None)
+                    st.session_state.pop("compras_foto_modelo", None)
+                    st.session_state.pop("compras_foto_total_caps", None)
+                    st.session_state.pop("compras_foto_avisos", None)
+                    st.session_state.pop("compras_foto_errores", None)
+                    for err_item in errores_lote:
+                        st.error(f"❌ {err_item}")
+                    for av_item in avisos_lote:
+                        st.warning(f"⚠️ {av_item}")
 
             preview_foto = st.session_state.get("compras_foto_preview") or []
             if preview_foto:
+                for err_item in (st.session_state.get("compras_foto_errores") or []):
+                    st.warning(f"⚠️ {err_item}")
+                for av_item in (st.session_state.get("compras_foto_avisos") or []):
+                    st.warning(f"⚠️ {av_item}")
+
                 mod_prev_txt = st.session_state.get("compras_foto_modelo", "Gemini Vision")
-                st.success(f"✨ Detectados **{len(preview_foto)}** ítem(s) con **{mod_prev_txt}**. Revisá o editá los valores antes de confirmar:")
+                total_caps_prev = st.session_state.get("compras_foto_total_caps", 1)
+                st.success(
+                    f"✨ Detectados **{len(preview_foto)}** ítem(s) en **{total_caps_prev}** captura(s) con **{mod_prev_txt}**. "
+                    "Revisá o editá los valores antes de confirmar:"
+                )
                 df_preview_foto = pd.DataFrame(preview_foto)
+                if "Captura" not in df_preview_foto.columns:
+                    df_preview_foto.insert(1, "Captura", "#1")
+                lote_id_vis = int(st.session_state.get("compras_foto_lote_id", 0))
                 edicion_foto = st.data_editor(
                     df_preview_foto,
                     use_container_width=True,
                     hide_index=True,
                     num_rows="dynamic",
-                    key="editor_compras_foto_vision",
+                    key=f"editor_compras_foto_vision_{lote_id_vis}",
                     column_config={
                         "Incluir": st.column_config.CheckboxColumn("✅ Incluir", default=True),
+                        "Captura": st.column_config.TextColumn("📷 Captura", default="#1", width="small"),
                         "Jugador": st.column_config.TextColumn("👤 Jugador"),
                         "Cantidad": st.column_config.NumberColumn("📦 Cantidad", min_value=1, max_value=100, step=1, format="%d"),
                         "Precio_Pagado": st.column_config.NumberColumn("💵 Precio Pagado (Unit.)", min_value=150, max_value=TOPE_RADAR_MAXIMO, step=50, format="%d mnds"),
@@ -4192,14 +4271,14 @@ try:
                         if saldos_cfg.get("modo_liquidez") == "Manual":
                             saldos_cfg["liquidez_manual"] = max(0, int(saldos_cfg.get("liquidez_manual", liquidez_disp)) - int(costo_lote_foto))
                             guardar_saldos_personalizados(saldos_cfg, es_admin, slug_club=slug_club_activo)
-                        st.session_state.pop("compras_foto_preview", None)
-                        st.session_state.pop("compras_foto_modelo", None)
+                        for _k_vis in ("compras_foto_preview", "compras_foto_modelo", "compras_foto_total_caps", "compras_foto_avisos", "compras_foto_errores"):
+                            st.session_state.pop(_k_vis, None)
                         st.success(f"✅ ¡{unidades_lote_foto} carta(s) guardadas en la cartera de {nombre_club_activo} por {costo_lote_foto:,} mnds!")
                         st.rerun()
                 with cf_cancel:
                     if st.button("🗑️ Descartar Detección", use_container_width=True, key="btn_descartar_compras_foto"):
-                        st.session_state.pop("compras_foto_preview", None)
-                        st.session_state.pop("compras_foto_modelo", None)
+                        for _k_vis in ("compras_foto_preview", "compras_foto_modelo", "compras_foto_total_caps", "compras_foto_avisos", "compras_foto_errores"):
+                            st.session_state.pop(_k_vis, None)
                         st.rerun()
 
         # MEJORA 2B: TABLA DE CARTERA ACTIVA 100% EDITABLE CON SOPORTE DE VENTA PARCIAL DE LOTES
