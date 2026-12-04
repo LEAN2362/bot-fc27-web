@@ -44,10 +44,25 @@ REPO_GITHUB_DEFAULT = "LEAN2362/bot-fc27-web"
 # CREDENCIALES IA (PROTEGIDAS CONTRA ESCÁNER GITHUB)
 _G_PART1 = "AQ.Ab8RN6KGQFnimiJeqwsb"
 _G_PART2 = "KKcbIWeCUq6SggjfhQ6kIN9aKIFafA"
-DEFAULT_GEMINI_KEY = os.environ.get("GEMINI_API_KEY", _G_PART1 + _G_PART2)
+
+def obtener_gemini_api_key(api_key_usar=None):
+    """Resuelve la API Key de Gemini priorizando: custom UI -> st.secrets -> os.environ -> clave dividida."""
+    if api_key_usar and str(api_key_usar).strip():
+        return str(api_key_usar).strip()
+    try:
+        key_sec = st.secrets.get("GEMINI_API_KEY", "")
+        if key_sec and str(key_sec).strip():
+            return str(key_sec).strip()
+    except Exception:
+        pass
+    key_env = os.environ.get("GEMINI_API_KEY", "")
+    if key_env and str(key_env).strip():
+        return str(key_env).strip()
+    return (_G_PART1 + _G_PART2).strip()
+
+DEFAULT_GEMINI_KEY = obtener_gemini_api_key()
 MODELOS_PREFERIDOS_IA = [
-    "models/gemini-2.5-flash", "gemini-2.5-flash",
-    "models/gemini-3.5-flash", "gemini-3.5-flash",
+    "gemini-2.5-flash",
     "gemini-2.0-flash"
 ]
 
@@ -2080,16 +2095,80 @@ def es_carta_especial_oop(nombre_carta):
 # ==========================================
 # MOTOR DE INTELIGENCIA ARTIFICIAL EN VIVO
 # ==========================================
+def _extraer_texto_rest_gemini(data_j):
+    """Extrae texto concatenado desde la respuesta JSON REST de Gemini."""
+    if not isinstance(data_j, dict):
+        return ""
+    cands = data_j.get("candidates") or []
+    if not cands:
+        return ""
+    partes = (cands[0].get("content") or {}).get("parts") or []
+    return "".join(str(p.get("text", "")) for p in partes if isinstance(p, dict)).strip()
+
+def _limpiar_msg_error_gemini(texto, key_ocultar="", max_len=180):
+    msg = str(texto or "")
+    if key_ocultar:
+        msg = msg.replace(key_ocultar, "***")
+    msg = re.sub(r"\s+", " ", msg).strip()
+    if len(msg) > max_len:
+        msg = msg[:max_len - 3].rstrip() + "..."
+    return msg
+
+def _formatear_error_http_gemini(resp, key_ocultar=""):
+    code = getattr(resp, "status_code", "?")
+    msg = ""
+    try:
+        data_e = resp.json()
+        if isinstance(data_e, dict):
+            err_obj = data_e.get("error")
+            if isinstance(err_obj, dict):
+                msg = str(err_obj.get("message") or err_obj.get("status") or "").strip()
+            elif err_obj:
+                msg = str(err_obj).strip()
+    except Exception:
+        pass
+    if not msg:
+        msg = getattr(resp, "text", "") or ""
+    msg = _limpiar_msg_error_gemini(msg, key_ocultar=key_ocultar)
+    return f"HTTP {code}: {msg}" if msg else f"HTTP {code}"
+
+def _formatear_error_sdk_gemini(exc, key_ocultar=""):
+    code = getattr(exc, "code", None)
+    if code is None:
+        code = getattr(exc, "status_code", None)
+    msg_raw = getattr(exc, "message", None) or str(exc) or exc.__class__.__name__
+    msg = _limpiar_msg_error_gemini(msg_raw, key_ocultar=key_ocultar)
+    if code is not None and not msg.upper().startswith(f"HTTP {code}"):
+        return f"HTTP {code}: {msg}" if msg else f"HTTP {code}"
+    return msg
+
+def _resumir_errores_gemini(lista_errores):
+    """Agrupa errores por mensaje idéntico para mostrar un diagnóstico breve y claro en st.error."""
+    agrupados = []
+    por_msg = {}
+    for modelo, err_txt in lista_errores:
+        if not err_txt:
+            continue
+        if err_txt in por_msg:
+            if modelo not in por_msg[err_txt]:
+                por_msg[err_txt].append(modelo)
+        else:
+            por_msg[err_txt] = [modelo]
+            agrupados.append(err_txt)
+    partes = [f"{'/'.join(por_msg[e])} → {e}" for e in agrupados[:2]]
+    return " | ".join(partes)
+
 def llamar_ia_en_vivo(prompt, api_key_usar=None):
-    key_final = (api_key_usar or DEFAULT_GEMINI_KEY).strip()
+    key_final = obtener_gemini_api_key(api_key_usar)
+    modelos_texto = list(MODELOS_PREFERIDOS_IA)
 
     try:
         from google import genai
         client = genai.Client(api_key=key_final)
-        for mod in MODELOS_PREFERIDOS_IA:
+        for mod in modelos_texto:
             try:
                 resp = client.models.generate_content(model=mod, contents=prompt)
-                if resp and resp.text:
+                if resp and getattr(resp, "text", None):
                     return resp.text.strip(), mod
             except Exception:
                 continue
@@ -2097,24 +2176,48 @@ def llamar_ia_en_vivo(prompt, api_key_usar=None):
             if "flash" in m.name.lower():
                 try:
                     resp = client.models.generate_content(model=m.name, contents=prompt)
-                    if resp and resp.text:
+                    if resp and getattr(resp, "text", None):
                         return resp.text.strip(), m.name
                 except Exception:
                     continue
     except Exception:
         pass
 
-    for mod_rest in ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]:
+    payload_txt = {"contents": [{"parts": [{"text": prompt}]}]}
+    for mod_rest in modelos_texto:
         try:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{mod_rest}:generateContent?key={key_final}"
-            r = requests.post(url, json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=18)
+            r = requests.post(url, json=payload_txt, timeout=18)
             if r.status_code == 200:
-                data_j = r.json()
-                txt_out = data_j["candidates"][0]["content"]["parts"][0]["text"]
+                txt_out = _extraer_texto_rest_gemini(r.json())
                 if txt_out:
-                    return txt_out.strip(), f"{mod_rest} (REST)"
+                    return txt_out, f"{mod_rest} (REST)"
         except Exception:
             continue
+
+    if key_final.startswith("AQ."):
+        try:
+            from google import genai
+            client_v = genai.Client(vertexai=True, api_key=key_final)
+            for mod in modelos_texto:
+                try:
+                    resp = client_v.models.generate_content(model=mod, contents=prompt)
+                    if resp and getattr(resp, "text", None):
+                        return resp.text.strip(), f"{mod} (Vertex)"
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        for mod_rest in modelos_texto:
+            try:
+                url_v = f"https://aiplatform.googleapis.com/v1/publishers/google/models/{mod_rest}:generateContent?key={key_final}"
+                r = requests.post(url_v, json=payload_txt, timeout=18)
+                if r.status_code == 200:
+                    txt_out = _extraer_texto_rest_gemini(r.json())
+                    if txt_out:
+                        return txt_out, f"{mod_rest} (Vertex REST)"
+            except Exception:
+                continue
 
     return "", ""
 
@@ -2236,13 +2339,13 @@ def _parsear_json_compras_vision(texto_raw):
 def extraer_compras_desde_imagen(imagen_bytes, api_key_usar=None):
     """
     Analiza una foto o captura de compras de EA Sports FC 27 con Gemini Vision
-    (SDK google-genai + fallback REST inlineData en base64) y devuelve:
+    (SDK google-genai + fallback REST v1beta inlineData en base64) y devuelve:
     (lista_compras, modelo_usado, mensaje_error)
     """
     if not imagen_bytes:
         return [], "", "No se recibieron datos de imagen."
 
-    key_final = (api_key_usar or DEFAULT_GEMINI_KEY).strip()
+    key_final = obtener_gemini_api_key(api_key_usar)
     img_opt_bytes, mime_type = _optimizar_imagen_vision(imagen_bytes, max_ancho=1600)
 
     prompt_vision = (
@@ -2264,21 +2367,18 @@ def extraer_compras_desde_imagen(imagen_bytes, api_key_usar=None):
 
     texto_resp = ""
     modelo_usado = ""
-    ultimo_err = ""
+    modelos_vision = ["gemini-2.5-flash", "gemini-2.0-flash"]
+    errores_sdk = []
+    errores_rest = []
+    errores_vertex = []
 
-    # 1. Intento principal con SDK oficial google-genai
-    modelos_sdk = []
-    for m_cand in ["gemini-2.5-flash", "gemini-2.0-flash"] + list(MODELOS_PREFERIDOS_IA):
-        m_clean = m_cand.replace("models/", "")
-        if m_clean not in modelos_sdk:
-            modelos_sdk.append(m_clean)
-
+    # 1. Intento principal con SDK oficial google-genai (gemini-2.5-flash -> fallback gemini-2.0-flash)
     try:
         from google import genai
         from google.genai import types
         client = genai.Client(api_key=key_final)
         part_img = types.Part.from_bytes(data=img_opt_bytes, mime_type=mime_type)
-        for mod in modelos_sdk:
+        for mod in modelos_vision:
             try:
                 resp = client.models.generate_content(
                     model=mod,
@@ -2290,12 +2390,13 @@ def extraer_compras_desde_imagen(imagen_bytes, api_key_usar=None):
                     modelo_usado = mod
                     break
             except Exception as e_mod:
-                ultimo_err = str(e_mod)
+                errores_sdk.append((mod, _formatear_error_sdk_gemini(e_mod, key_final)))
                 continue
     except Exception as e_sdk:
-        ultimo_err = str(e_sdk)
+        errores_sdk.append(("SDK", _formatear_error_sdk_gemini(e_sdk, key_final)))
 
-    # 2. Fallback vía API REST de Gemini usando inlineData en base64
+    # 2. Fallback vía API REST v1beta de Gemini usando inlineData en base64
+    payload_rest = None
     if not texto_resp:
         img_b64 = base64.b64encode(img_opt_bytes).decode("ascii")
         payload_rest = {
@@ -2307,25 +2408,71 @@ def extraer_compras_desde_imagen(imagen_bytes, api_key_usar=None):
             }],
             "generationConfig": {"temperature": 0.1}
         }
-        for mod_rest in ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]:
+        for mod_rest in modelos_vision:
             try:
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{mod_rest}:generateContent?key={key_final}"
                 r = requests.post(url, json=payload_rest, timeout=28)
                 if r.status_code == 200:
-                    data_j = r.json()
-                    txt_out = data_j["candidates"][0]["content"]["parts"][0]["text"]
+                    txt_out = _extraer_texto_rest_gemini(r.json())
                     if txt_out:
-                        texto_resp = txt_out.strip()
+                        texto_resp = txt_out
                         modelo_usado = f"{mod_rest} (REST)"
                         break
                 else:
-                    ultimo_err = f"HTTP {r.status_code}"
+                    errores_rest.append((mod_rest, _formatear_error_http_gemini(r, key_final)))
             except Exception as e_rest:
-                ultimo_err = str(e_rest)
+                errores_rest.append((mod_rest, _limpiar_msg_error_gemini(e_rest, key_final)))
                 continue
 
+    # 3. Fallback Vertex AI Express Mode si la clave tiene prefijo AQ. y AI Studio no respondió
+    if not texto_resp and key_final.startswith("AQ."):
+        try:
+            from google import genai
+            from google.genai import types
+            client_v = genai.Client(vertexai=True, api_key=key_final)
+            part_img = types.Part.from_bytes(data=img_opt_bytes, mime_type=mime_type)
+            for mod in modelos_vision:
+                try:
+                    resp = client_v.models.generate_content(
+                        model=mod,
+                        contents=[prompt_vision, part_img],
+                        config=types.GenerateContentConfig(temperature=0.1)
+                    )
+                    if resp and getattr(resp, "text", None):
+                        texto_resp = resp.text.strip()
+                        modelo_usado = f"{mod} (Vertex)"
+                        break
+                except Exception as e_vmod:
+                    errores_vertex.append((mod, _formatear_error_sdk_gemini(e_vmod, key_final)))
+                    continue
+        except Exception as e_vsdk:
+            errores_vertex.append(("Vertex SDK", _formatear_error_sdk_gemini(e_vsdk, key_final)))
+
+        if not texto_resp and payload_rest is not None:
+            for mod_rest in modelos_vision:
+                try:
+                    url_v = f"https://aiplatform.googleapis.com/v1/publishers/google/models/{mod_rest}:generateContent?key={key_final}"
+                    r = requests.post(url_v, json=payload_rest, timeout=28)
+                    if r.status_code == 200:
+                        txt_out = _extraer_texto_rest_gemini(r.json())
+                        if txt_out:
+                            texto_resp = txt_out
+                            modelo_usado = f"{mod_rest} (Vertex REST)"
+                            break
+                    else:
+                        errores_vertex.append((mod_rest, _formatear_error_http_gemini(r, key_final)))
+                except Exception as e_vrest:
+                    errores_vertex.append((mod_rest, _limpiar_msg_error_gemini(e_vrest, key_final)))
+                    continue
+
     if not texto_resp:
-        return [], "", f"No se pudo conectar con Gemini Vision ({ultimo_err or 'sin respuesta'}). Verificá tu API Key o conexión."
+        detalle_err = (
+            _resumir_errores_gemini(errores_rest)
+            or _resumir_errores_gemini(errores_sdk)
+            or _resumir_errores_gemini(errores_vertex)
+            or "sin respuesta"
+        )
+        return [], "", f"No se pudo conectar con Gemini Vision ({detalle_err}). Verificá tu API Key o conexión."
 
     compras = _parsear_json_compras_vision(texto_resp)
     return compras, modelo_usado, ""
